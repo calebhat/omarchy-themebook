@@ -19,9 +19,16 @@ if not path.exists():
     raise SystemExit(0)
 lines = path.read_text().splitlines(True)
 out = []
+skip_depth = 0
 for line in lines:
     stripped = line.lstrip()
+    if skip_depth > 0:
+        skip_depth += line.count("{") - line.count("}")
+        continue
     if stripped.startswith('"style.theme"') or stripped.startswith('"appearance.theme"'):
+        delta = line.count("{") - line.count("}")
+        if delta > 0:
+            skip_depth = delta
         continue
     if stripped.startswith('"style.themebook"'):
         out.append(line.replace('"style.themebook"', '"appearance.themebook"', 1))

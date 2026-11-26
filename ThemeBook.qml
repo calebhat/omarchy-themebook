@@ -1779,7 +1779,8 @@ Item {
 
               Rectangle {
                 Layout.fillWidth: true
-                Layout.preferredHeight: 330
+                Layout.fillHeight: true
+                Layout.minimumHeight: Style.space(220)
                 radius: Style.cornerRadius
                 clip: true
                 color: Util.alpha(root.fg, 0.06)
@@ -1792,11 +1793,11 @@ Item {
                     if (!path || root.isLiveBackground(path)) return ""
                     return Util.fileUrl(path)
                   }
-                  fillMode: Image.PreserveAspectCrop
+                  fillMode: Image.PreserveAspectFit
                   asynchronous: true
                   cache: true
-                  sourceSize.width: 960
-                  sourceSize.height: 540
+                  sourceSize.width: 1920
+                  sourceSize.height: 1080
                 }
                 Image {
                   id: heroPoster
@@ -1807,11 +1808,11 @@ Item {
                     var poster = root.livePoster(livePath)
                     return poster ? Util.fileUrl(poster) : ""
                   }
-                  fillMode: Image.PreserveAspectCrop
+                  fillMode: Image.PreserveAspectFit
                   asynchronous: true
                   cache: true
-                  sourceSize.width: 960
-                  sourceSize.height: 540
+                  sourceSize.width: 1920
+                  sourceSize.height: 1080
                 }
                 Loader {
                   id: liveLoader
@@ -2220,8 +2221,6 @@ Item {
                   }
                 }
               }
-
-              Item { Layout.fillHeight: true }
             }
           }
         }

@@ -682,7 +682,7 @@ Item {
   // Same strip as scripts/set-default-picker restore. argv python so this still
   // runs after plugin-remove deletes the checkout (disable destroys the service
   // first, but the script file may already be gone).
-  readonly property string restoreMenuPy: "import pathlib,sys\npath=pathlib.Path(sys.argv[1])\nif not path.exists(): raise SystemExit(0)\nout=[]\nfor line in path.read_text().splitlines(True):\n    key=line.lstrip()\n    if key.startswith('\"style.theme\"') or key.startswith('\"appearance.theme\"'): continue\n    out.append(line)\npath.write_text(''.join(out).replace(',\\n}','\\n}'))"
+  readonly property string restoreMenuPy: "import pathlib,sys\npath=pathlib.Path(sys.argv[1])\nif not path.exists(): raise SystemExit(0)\nout=[]\nskip=0\nfor line in path.read_text().splitlines(True):\n    if skip>0:\n        skip+=line.count('{')-line.count('}')\n        continue\n    key=line.lstrip()\n    if key.startswith('\"style.theme\"') or key.startswith('\"appearance.theme\"'):\n        d=line.count('{')-line.count('}')\n        if d>0: skip=d\n        continue\n    out.append(line)\npath.write_text(''.join(out).replace(',\\n}','\\n}'))"
 
   function restorePickerMenuNow() {
     var menu = root.home + "/.config/omarchy/extensions/omarchy-menu.jsonc"
