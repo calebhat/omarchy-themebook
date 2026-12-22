@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import "Model.js" as Model
 
 Item {
@@ -25,7 +26,7 @@ Item {
   readonly property real cellHeight: cardHeight + 48
   readonly property var sections: Model.gridSections(groups, columns, cellHeight)
   readonly property int groupCount: (grid.groups && grid.groups.length) ? grid.groups.length : 0
-  readonly property color labelColor: Color.imagePicker.text
+  readonly property color labelColor: Commons.Color.imagePicker.text
   signal chosen(string groupId, var image)
   signal activated()
 
@@ -122,9 +123,9 @@ Item {
           height: 24
           horizontalAlignment: Text.AlignHCenter
           text: section.group.name + "  " + section.images.length
-          color: section.group.id === grid.folderId ? Color.accent : grid.labelColor
+          color: section.group.id === grid.folderId ? Commons.Color.accent : grid.labelColor
           style: Text.Outline
-          styleColor: Util.alpha(Color.background, 0.7)
+          styleColor: Util.alpha(Commons.Color.background, 0.7)
           font.family: Style.font.family
           font.pixelSize: Style.font.body
           elide: Text.ElideRight
@@ -189,9 +190,9 @@ Item {
               horizontalAlignment: Text.AlignHCenter
               verticalAlignment: Text.AlignVCenter
               text: (tile.image.name || tile.image.slug) + grid.favoriteMark(tile.image)
-              color: tile.selected ? Color.accent : grid.labelColor
+              color: tile.selected ? Commons.Color.accent : grid.labelColor
               style: Text.Outline
-              styleColor: Util.alpha(Color.background, 0.7)
+              styleColor: Util.alpha(Commons.Color.background, 0.7)
               font.family: Style.font.family
               font.pixelSize: Style.font.caption
               elide: Text.ElideRight
@@ -208,7 +209,7 @@ Item {
     height: Math.max(30, viewport.height * Math.min(1, viewport.height / Math.max(1, viewport.contentHeight)))
     y: viewport.visibleArea.yPosition * viewport.height
     visible: viewport.contentHeight > viewport.height
-    color: Color.accent
+    color: Commons.Color.accent
     opacity: 0.4
   }
 }

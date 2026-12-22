@@ -2,6 +2,7 @@ pragma ComponentBehavior: Bound
 
 import QtQuick
 import qs.Commons
+import qs.Commons as Commons
 import "Model.js" as Model
 
 Item {
@@ -23,7 +24,7 @@ Item {
   readonly property int groupCount: (stack.groups && stack.groups.length) ? stack.groups.length : 0
   readonly property int foldersAbove: Math.max(0, stack.groupIndex)
   readonly property int foldersBelow: Math.max(0, stack.groupCount - 1 - stack.groupIndex)
-  readonly property color labelColor: Color.imagePicker.text
+  readonly property color labelColor: Commons.Color.imagePicker.text
   signal chosen(string groupId, var image)
   signal activated()
 
@@ -265,9 +266,9 @@ Item {
           elide: Text.ElideRight
           y: 0
           text: row.group.name + "  " + row.images.length
-          color: row.selected ? Color.accent : stack.labelColor
+          color: row.selected ? Commons.Color.accent : stack.labelColor
           style: Text.Outline
-          styleColor: Util.alpha(Color.background, 0.7)
+          styleColor: Util.alpha(Commons.Color.background, 0.7)
           font.family: Style.font.family
           font.pixelSize: row.selected ? Style.font.title : Style.font.body
           MouseArea {
@@ -308,8 +309,8 @@ Item {
           height: row.previewHeight
           anchors.horizontalCenter: parent.horizontalCenter
           y: 30
-          color: Util.alpha(Color.background, 0.3)
-          border.color: Color.imagePicker.unselectedBorder
+          color: Util.alpha(Commons.Color.background, 0.3)
+          border.color: Commons.Color.imagePicker.unselectedBorder
           radius: Style.cornerRadius
           Text {
             textFormat: Text.PlainText
@@ -342,9 +343,9 @@ Item {
           verticalAlignment: Text.AlignVCenter
           elide: Text.ElideRight
           text: row.selectedImage ? (row.selectedImage.name || row.selectedImage.slug) + stack.favoriteMark(row.selectedImage) : ""
-          color: row.selected ? Color.accent : stack.labelColor
+          color: row.selected ? Commons.Color.accent : stack.labelColor
           style: Text.Outline
-          styleColor: Util.alpha(Color.background, 0.7)
+          styleColor: Util.alpha(Commons.Color.background, 0.7)
           font.family: Style.font.family
           font.pixelSize: row.selected ? Style.font.body : Style.font.caption
         }
@@ -362,7 +363,7 @@ Item {
     width: aboveLab.implicitWidth + Style.space(20)
     height: Style.space(28)
     radius: Style.cornerRadius
-    color: Util.alpha(Color.background, 0.72)
+    color: Util.alpha(Commons.Color.background, 0.72)
     border.width: 1
     border.color: Util.alpha(stack.labelColor, 0.22)
     Text {
@@ -387,7 +388,7 @@ Item {
     width: belowLab.implicitWidth + Style.space(20)
     height: Style.space(28)
     radius: Style.cornerRadius
-    color: Util.alpha(Color.background, 0.72)
+    color: Util.alpha(Commons.Color.background, 0.72)
     border.width: 1
     border.color: Util.alpha(stack.labelColor, 0.22)
     Text {
@@ -410,7 +411,7 @@ Item {
     text: stack.query ? "No matching themes or folders" : "No folders in the picker"
     color: stack.labelColor
     style: Text.Outline
-    styleColor: Util.alpha(Color.background, 0.7)
+    styleColor: Util.alpha(Commons.Color.background, 0.7)
     font.family: Style.font.family
     font.pixelSize: Style.font.title
   }

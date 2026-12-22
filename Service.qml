@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import qs.Commons
 import "Model.js" as Model
 
 Item {
@@ -26,6 +27,8 @@ Item {
   property bool pendingApplyFromSchedule: false
   property string pendingConfigWrite: ""
   property string pendingBg: ""
+  property string delayedBg: ""
+  property string delayedBgSlug: ""
   property bool pendingBgNext: false
   property string wallpaperPeriodKey: ""
   property string pendingManualSlug: ""
@@ -160,6 +163,9 @@ Item {
   function cancelManualApply() {
     root.pendingManualSlug = ""
     root.pendingBg = ""
+    pendingBgDelay.stop()
+    root.delayedBg = ""
+    root.delayedBgSlug = ""
   }
 
   function applyTheme(slug, fromSchedule) {
@@ -200,6 +206,9 @@ Item {
     }
     applyProc.command = ["omarchy", "theme", "set", slug]
     applyProc.running = true
+    pendingBgDelay.stop()
+    root.delayedBg = ""
+    root.delayedBgSlug = slug
     next.recents = Model.pushRecent(next.recents, slug)
     if (fromSchedule) root.manualOverride = false
     else {
@@ -1327,11 +1336,34 @@ Item {
       if (root.pendingBg) {
         var bg = root.pendingBg
         root.pendingBg = ""
-        root.applyBackground(bg)
+        var waitMs = Style.duration(950)
+        if (waitMs > 0) {
+          root.delayedBg = bg
+          pendingBgDelay.interval = waitMs
+          pendingBgDelay.restart()
+        } else {
+          root.applyBackground(bg)
+        }
       } else if (root.pendingBgNext) {
         root.pendingBgNext = false
         root.applyNextBackground()
       }
+    }
+  }
+
+  Timer {
+    id: pendingBgDelay
+    interval: 950
+    repeat: false
+    onTriggered: {
+      var bg = root.delayedBg
+      var slug = root.delayedBgSlug
+      root.delayedBg = ""
+      root.delayedBgSlug = ""
+      if (!bg || (slug && root.currentSlug && root.currentSlug !== slug)) return
+      var curTheme = Model.themeBySlug(root.themes, root.currentSlug)
+      if (curTheme && curTheme.currentBackground === bg) return
+      root.applyBackground(bg)
     }
   }
 

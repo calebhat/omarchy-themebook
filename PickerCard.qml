@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Effects
 import QtQuick.Shapes
 import qs.Commons
+import qs.Commons as Commons
 
 Item {
   id: card
@@ -25,14 +26,14 @@ Item {
     radius: Style.cornerRadius
     z: 2
     visible: card.activeTheme && card.selected
-    color: Color.background
-    border.color: Color.accent
+    color: Commons.Color.background
+    border.color: Commons.Color.accent
     Text {
       textFormat: Text.PlainText
       id: activeLabel
       anchors.centerIn: parent
       text: "Active"
-      color: Color.foreground
+      color: Commons.Color.foreground
       font.family: Style.font.family
       font.pixelSize: Style.font.caption
     }
@@ -69,7 +70,7 @@ Item {
       maskThresholdMin: 0.3
       maskSpreadAtMin: 0.3
     }
-    Rectangle { anchors.fill: parent; color: Color.background }
+    Rectangle { anchors.fill: parent; color: Commons.Color.background }
     Image {
       anchors.fill: parent
       source: card.source ? Util.fileUrl(card.source) : ""
@@ -80,7 +81,7 @@ Item {
     }
     Rectangle {
       anchors.fill: parent
-      color: Util.alpha(Color.background, card.selected ? (card.rowFocused ? 0 : 0.18) : 0.48)
+      color: Util.alpha(Commons.Color.background, card.selected ? (card.rowFocused ? 0 : 0.18) : 0.48)
     }
   }
 
@@ -90,7 +91,7 @@ Item {
     preferredRendererType: Shape.CurveRenderer
     ShapePath {
       fillColor: "transparent"
-      strokeColor: card.selected && card.rowFocused ? Color.imagePicker.selectedBorder : Color.imagePicker.unselectedBorder
+      strokeColor: card.selected && card.rowFocused ? Commons.Color.imagePicker.selectedBorder : Commons.Color.imagePicker.unselectedBorder
       strokeWidth: card.selected && card.rowFocused ? 2 : 1
       startX: card.skew; startY: 0
       PathLine { x: card.width; y: 0 }
