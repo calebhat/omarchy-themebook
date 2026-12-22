@@ -50,6 +50,10 @@ Item {
   property string lastThumbKey: ""
   property string lastPosterKey: ""
   property string configStamp: ""
+  property bool configLoaded: false
+  property string catalogStamp: ""
+  property bool pendingCatalogReload: false
+  property bool panelOpen: false
 
   readonly property string pluginDir: {
     var u = String(Qt.resolvedUrl("./manifest.json"))
@@ -70,8 +74,27 @@ Item {
     return root.pluginDir + "/scripts/" + n
   }
 
+  function recordExternalRecent(slug, prevSlug) {
+    if (!root.configLoaded || !slug || !Model.isValidSlug(slug) || !knownTheme(slug)) return
+    if (root.pendingConfigWrite || configWriter.running) return
+    var recents = (root.config && root.config.recents) ? root.config.recents : []
+    var changed = prevSlug && slug !== prevSlug
+    if (!changed && recents.indexOf(slug) >= 0) return
+    var next = Model.normalizeConfig(root.config)
+    next.recents = Model.pushRecent(next.recents, slug)
+    saveConfig(next)
+  }
+
   function reloadCatalog() {
+    if (catalogProc.running) {
+      root.pendingCatalogReload = true
+      return
+    }
     catalogProc.running = true
+  }
+
+  function checkCatalog() {
+    if (!catalogStampProc.running) catalogStampProc.running = true
   }
 
   function reloadTools() {
@@ -246,6 +269,14 @@ Item {
 
   function closeGitUpdate() {
     if (root.updateRunning) return
+    root.updateOpen = false
+    root.updateRows = []
+    root.updateTotal = 0
+  }
+
+  function cancelGitUpdate() {
+    if (updateProc.running) updateProc.running = false
+    root.updateRunning = false
     root.updateOpen = false
     root.updateRows = []
     root.updateTotal = 0
@@ -521,6 +552,13 @@ Item {
     aetherProc.running = true
   }
 
+  function openThemeFolder(theme) {
+    if (!theme || !Model.isValidSlug(theme.slug) || !knownTheme(theme.slug)) return
+    var path = String(theme.path || "")
+    if (!path || path.indexOf("..") >= 0 || path.charAt(0) !== "/") return
+    Quickshell.execDetached(["xdg-open", path])
+  }
+
   function toggleFavorite(slug) {
     if (!Model.isValidSlug(slug) || !knownTheme(slug)) return
     var next = Model.normalizeConfig(root.config)
@@ -679,10 +717,9 @@ Item {
     pickerMenuProc.running = true
   }
 
-  // Same strip as scripts/set-default-picker restore. argv python so this still
-  // runs after plugin-remove deletes the checkout (disable destroys the service
-  // first, but the script file may already be gone).
-  readonly property string restoreMenuPy: "import pathlib,sys\npath=pathlib.Path(sys.argv[1])\nif not path.exists(): raise SystemExit(0)\nout=[]\nskip=0\nfor line in path.read_text().splitlines(True):\n    if skip>0:\n        skip+=line.count('{')-line.count('}')\n        continue\n    key=line.lstrip()\n    if key.startswith('\"style.theme\"') or key.startswith('\"appearance.theme\"'):\n        d=line.count('{')-line.count('}')\n        if d>0: skip=d\n        continue\n    out.append(line)\npath.write_text(''.join(out).replace(',\\n}','\\n}'))"
+  // Same JSONC-aware strip + validate + atomic write as scripts/set-default-picker restore.
+  // Inline argv python so this still runs after plugin-remove deletes the checkout.
+  readonly property string restoreMenuPy: "import json,os,pathlib,re,sys,tempfile\np=pathlib.Path(sys.argv[1])\nif not p.exists(): raise SystemExit(0)\ns=p.read_text(encoding='utf-8')\ndef lex(t):\n n,i=len(t),0\n while i<n:\n  c=t[i]\n  if c in ' \\t\\r\\n': i+=1; continue\n  if c=='/' and i+1<n and t[i+1]=='/': j=t.find('\\n',i+2); e=n if j<0 else j; yield ('c',i,e,t[i:e]); i=e; continue\n  if c=='/' and i+1<n and t[i+1]=='*': j=t.find('*/',i+2); assert j>=0; yield ('c',i,j+2,t[i:j+2]); i=j+2; continue\n  if c=='\"':\n   j=i+1\n   while j<n:\n    if t[j]=='\\\\': j+=2; continue\n    if t[j]=='\"': j+=1; break\n    j+=1\n   yield ('s',i,j,t[i:j]); i=j; continue\n  if c in '{}[]:,': yield (c,i,i+1,c); i+=1; continue\n  j=i\n  while j<n and t[j] not in ' \\t\\r\\n{}[]:,\"/': j+=1\n  j=max(j,i+1); yield ('o',i,j,t[i:j]); i=j\ntoks=[x for x in lex(s) if x[0]!='c']\nif not toks or toks[0][0]!='{': raise SystemExit(0)\nop,cp,d,i,props=toks[0][1],-1,0,0,[]\nwhile i<len(toks):\n k,st,en,raw=toks[i]\n if k=='{': d+=1; i+=1; continue\n if k=='}':\n  d-=1\n  if d==0: cp=st; break\n  i+=1; continue\n if d==1 and k=='s' and i+1<len(toks) and toks[i+1][0]==':':\n  key=json.loads(raw); ps=st; i+=2; vd=0\n  while i<len(toks):\n   vk=toks[i][0]\n   if vk in '{[': vd+=1\n   elif vk in '}]':\n    if vd==0 and vk=='}': break\n    vd-=1\n   elif vk==',' and vd==0: break\n   i+=1\n  pe=toks[i-1][2]; ce=pe; hc=False\n  if i<len(toks) and toks[i][0]==',': ce=toks[i][2]; hc=True; i+=1\n  props.append((key,ps,pe,ce,hc,st,en)); continue\n i+=1\nif cp<0: raise SystemExit(0)\nedits,kept=[],[]\nfor idx,(key,ps,pe,ce,hc,kst,ken) in enumerate(props):\n if key in ('style.theme','appearance.theme'):\n  ls=ps\n  while ls>op+1 and s[ls-1] in ' \\t': ls-=1\n  re_e=ce\n  while re_e<cp and s[re_e] in ' \\t': re_e+=1\n  if re_e<cp and s[re_e]=='\\n': re_e+=1\n  edits.append((ls,re_e,''))\n else:\n  kept.append(idx)\n  if key=='style.themebook': edits.append((kst,ken,'\"appearance.themebook\"'))\nif kept and kept[-1]<len(props)-1 and props[kept[-1]][4]: edits.append((props[kept[-1]][2],props[kept[-1]][3],''))\nout=s\nfor st,en,rep in sorted(edits,key=lambda e:e[0],reverse=True): out=out[:st]+rep+out[en:]\ncmp=re.sub(r',\\s*([}\\]])',r'\\1',' '.join(x[3] for x in lex(out) if x[0]!='c'))\nassert isinstance(json.loads(cmp),dict)\nfd,tmp=tempfile.mkstemp(prefix=p.name+'.',dir=str(p.parent))\ntry:\n with os.fdopen(fd,'w',encoding='utf-8') as f: f.write(out); f.flush(); os.fsync(f.fileno())\n os.replace(tmp,p)\nexcept Exception:\n os.unlink(tmp); raise"
 
   function restorePickerMenuNow() {
     var menu = root.home + "/.config/omarchy/extensions/omarchy-menu.jsonc"
@@ -1190,6 +1227,7 @@ Item {
           if (raw.length > Model.maxCatalogChars()) return
           var parsed = Model.boundCatalog(JSON.parse(raw || "[]"))
           if (Array.isArray(parsed)) {
+            var prevSlug = root.currentSlug
             var cur = ""
             for (var i = 0; i < parsed.length; i++) if (parsed[i].current) cur = parsed[i].slug
             if (cur) root.currentSlug = cur
@@ -1199,12 +1237,19 @@ Item {
             }
             root.themes = Model.applyDefaultPreviews(parsed, root.config)
             root.catalogRevision++
+            if (cur) root.recordExternalRecent(cur, prevSlug)
             root.ensureThumbs(root.themes)
             root.ensureLivePosters(root.themes)
           }
         } catch (e) {
           console.warn("themebook catalog:", e)
         }
+      }
+    }
+    onExited: {
+      if (root.pendingCatalogReload) {
+        root.pendingCatalogReload = false
+        Qt.callLater(function() { root.reloadCatalog() })
       }
     }
   }
@@ -1437,6 +1482,8 @@ Item {
         } catch (e) {
           root.config = Model.defaultConfig()
         }
+        root.configLoaded = true
+        if (root.currentSlug) root.recordExternalRecent(root.currentSlug, "")
         root.syncPickerMenu()
       }
     }
@@ -1458,13 +1505,37 @@ Item {
     }
   }
 
+  Process {
+    id: catalogStampProc
+    command: [root.scriptPath("catalog"), "stamp"]
+    stdout: StdioCollector {
+      waitForEnd: true
+      onStreamFinished: {
+        var s = String(text || "").trim()
+        if (!s) return
+        if (!root.catalogStamp) {
+          root.catalogStamp = s
+          return
+        }
+        if (s !== root.catalogStamp) {
+          root.catalogStamp = s
+          root.reloadCatalog()
+        }
+      }
+    }
+  }
+
   FileView {
     id: currentThemeFile
     path: root.home + "/.local/state/omarchy/current/theme.name"
     watchChanges: true
     printErrors: false
+    onFileChanged: reload()
     onLoaded: {
-      root.currentSlug = String(text() || "").trim()
+      var prev = root.currentSlug
+      var nextSlug = String(text() || "").trim()
+      if (nextSlug) root.currentSlug = nextSlug
+      if (nextSlug) root.recordExternalRecent(nextSlug, prev)
       root.reloadCatalog()
     }
   }
@@ -1488,6 +1559,8 @@ Item {
       var mode = (root.config.schedule && root.config.schedule.mode) || ""
       scan += 1
       if (scan % 2 === 0) configStampProc.running = true
+      if (root.panelOpen || pickerOverlay.opened || scan % 2 === 0)
+        root.checkCatalog()
       if ((mode === "themes" || mode === "wallpapers") && scan % 4 === 0)
         root.reloadCatalog()
       root.tickThemeCycle()
@@ -1630,6 +1703,7 @@ Item {
   Component.onCompleted: {
     root.reloadConfig()
     configStampProc.running = true
+    root.checkCatalog()
     root.reloadTools()
     root.reloadCatalog()
     root.installLaunchers()

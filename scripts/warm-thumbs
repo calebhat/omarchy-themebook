@@ -1,71 +1,150 @@
-#!/bin/bash
-# Build Omarchy-style JPEG thumbs (vipsthumbnail 1536x864) for theme previews.
+#!/usr/bin/env python3
+"""Build Omarchy-style JPEG thumbs (vipsthumbnail 1536x864) with bounded deadlines."""
 
-set -euo pipefail
+import hashlib
+import os
+import shutil
+import subprocess
+import sys
+import time
 
-CACHE=${XDG_CACHE_HOME:-$HOME/.cache}/omarchy/image-selector
-INDEX=$CACHE/index.tsv
-mkdir -p "$CACHE"
+MAX_ITEMS = 256
+MAX_SOURCE_BYTES = 50 * 1024 * 1024  # 50 MiB
+PER_IMAGE_TIMEOUT_SEC = 5
+TOTAL_DEADLINE_SEC = 60
 
-generate_thumbnail() {
-  local image=$1
-  local thumbnail=$2
-  local tmp=$thumbnail.$$.jpg
-  [[ -f $thumbnail ]] && return 0
-  command -v vipsthumbnail >/dev/null 2>&1 || return 0
-  if VIPS_CONCURRENCY=1 vipsthumbnail "$image" --size 1536x864 --smartcrop=centre --path "$tmp[Q=82,strip]" 2>/dev/null; then
-    mv -f "$tmp" "$thumbnail"
-  else
-    rm -f "$tmp"
-  fi
-}
+CACHE_DIR = os.path.join(
+    os.environ.get("XDG_CACHE_HOME") or os.path.join(os.environ.get("HOME", ""), ".cache"),
+    "omarchy",
+    "image-selector",
+)
+INDEX_PATH = os.path.join(CACHE_DIR, "index.tsv")
 
-thumb_for() {
-  local image=$1
-  local signature hash thumbnail
-  [[ -e $image ]] || return
-  signature=$(stat -Lc '%s:%Y' "$image") || return
-  hash=$(awk -F '\t' -v path="$image" -v sig="$signature" '$1 == path && $2 == sig { print $3; exit }' "$INDEX" 2>/dev/null || true)
-  if [[ -z $hash ]]; then
-    hash=$(printf '%s\t%s' "$image" "$signature" | md5sum | cut -d ' ' -f 1)
-    printf '%s\t%s\t%s\n' "$image" "$signature" "$hash" >>"$INDEX"
-  fi
-  thumbnail=$CACHE/$hash.jpg
-  if [[ -f $thumbnail && $image -nt $thumbnail ]]; then
-    rm -f "$thumbnail"
-  fi
-  if [[ ! -f $thumbnail ]]; then
-    generate_thumbnail "$image" "$thumbnail"
-  fi
-  if [[ -f $thumbnail ]]; then
-    printf '%s\n' "$thumbnail"
-  else
-    printf '%s\n' "$image"
-  fi
-}
 
-warm_one() {
-  local image=$1
-  [[ -e $image ]] || return
-  thumb_for "$image" >/dev/null
-}
+def load_index() -> dict[tuple[str, str], str]:
+    table: dict[tuple[str, str], str] = {}
+    try:
+        with open(INDEX_PATH, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                parts = line.rstrip("\n").split("\t")
+                if len(parts) >= 3:
+                    table[(parts[0], parts[1])] = parts[2]
+    except OSError:
+        pass
+    return table
 
-if (( $# >= 2 )); then
-  while (( $# >= 2 )); do
-    slug=$1
-    image=$2
-    shift 2
-    [[ -e $image ]] || continue
-    thumb=$(thumb_for "$image")
-    printf '%s\t%s\n' "$slug" "$thumb"
-  done
-elif (( $# > 0 )); then
-  for image in "$@"; do
-    warm_one "$image"
-  done
-else
-  while IFS= read -r image; do
-    [[ -n $image ]] || continue
-    warm_one "$image"
-  done
-fi
+
+def append_index(path: str, sig: str, digest: str) -> None:
+    try:
+        with open(INDEX_PATH, "a", encoding="utf-8") as f:
+            f.write(f"{path}\t{sig}\t{digest}\n")
+    except OSError:
+        pass
+
+
+def generate_thumbnail(vips: str, image: str, thumbnail: str, remaining: float) -> bool:
+    if os.path.isfile(thumbnail):
+        return True
+    if not vips or remaining <= 0.5:
+        return False
+    tmp = f"{thumbnail}.{os.getpid()}.jpg"
+    env = dict(os.environ, VIPS_CONCURRENCY="1")
+    timeout = min(PER_IMAGE_TIMEOUT_SEC, max(1.0, remaining))
+    try:
+        res = subprocess.run(
+            [
+                vips,
+                image,
+                "--size",
+                "1536x864",
+                "--smartcrop=centre",
+                "--path",
+                f"{tmp}[Q=82,strip]",
+            ],
+            env=env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
+        )
+        if res.returncode == 0 and os.path.isfile(tmp):
+            os.replace(tmp, thumbnail)
+            return True
+        return False
+    except Exception:
+        return False
+    finally:
+        if os.path.exists(tmp):
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def thumb_for(vips: str, index: dict[tuple[str, str], str], image: str, deadline: float) -> str:
+    if not os.path.exists(image):
+        return ""
+    try:
+        st = os.stat(image)
+    except OSError:
+        return ""
+    if st.st_size <= 0 or st.st_size > MAX_SOURCE_BYTES:
+        return image
+    sig = f"{st.st_size}:{int(st.st_mtime)}"
+    digest = index.get((image, sig))
+    if not digest:
+        digest = hashlib.md5(f"{image}\t{sig}".encode("utf-8", "surrogateescape")).hexdigest()
+        index[(image, sig)] = digest
+        append_index(image, sig, digest)
+    thumbnail = os.path.join(CACHE_DIR, f"{digest}.jpg")
+    if os.path.isfile(thumbnail):
+        try:
+            if st.st_mtime > os.path.getmtime(thumbnail):
+                os.unlink(thumbnail)
+        except OSError:
+            pass
+    if not os.path.isfile(thumbnail):
+        remaining = deadline - time.monotonic()
+        if remaining > 0.5:
+            generate_thumbnail(vips, image, thumbnail, remaining)
+    return thumbnail if os.path.isfile(thumbnail) else image
+
+
+def main() -> int:
+    os.makedirs(CACHE_DIR, exist_ok=True)
+    vips = shutil.which("vipsthumbnail") or ""
+    index = load_index()
+    deadline = time.monotonic() + TOTAL_DEADLINE_SEC
+    args = sys.argv[1:]
+
+    if len(args) >= 2:
+        count = 0
+        i = 0
+        while i + 1 < len(args) and count < MAX_ITEMS:
+            slug = args[i]
+            image = args[i + 1]
+            i += 2
+            count += 1
+            if not os.path.exists(image):
+                continue
+            thumb = thumb_for(vips, index, image, deadline)
+            if thumb:
+                sys.stdout.write(f"{slug}\t{thumb}\n")
+                sys.stdout.flush()
+    elif len(args) == 1:
+        thumb_for(vips, index, args[0], deadline)
+    else:
+        count = 0
+        for line in sys.stdin:
+            if count >= MAX_ITEMS or time.monotonic() >= deadline:
+                break
+            image = line.rstrip("\r\n")
+            if not image:
+                continue
+            count += 1
+            thumb_for(vips, index, image, deadline)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

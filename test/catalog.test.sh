@@ -47,6 +47,17 @@ echo "$isolated" | jq -e 'all(.[]; (.added | type == "number") and .added > 0 an
 echo "$isolated" | jq -e 'any(.[]; .slug == "aether" and (.ownedBackgrounds | length) > 0)' >/dev/null
 echo "$isolated" | jq -e 'any(.[]; .slug == "catppuccin" and (.ownedBackgrounds | length) == 0)' >/dev/null
 
+# Stamp stays stable when unchanged and changes when a new theme or wallpaper is added.
+stamp1=$(HOME="$fake/home" OMARCHY_PATH="$fake/omarchy" THEMEBOOK_CATALOG_WRAPPED=1 "$root/scripts/catalog" stamp)
+stamp2=$(HOME="$fake/home" OMARCHY_PATH="$fake/omarchy" THEMEBOOK_CATALOG_WRAPPED=1 "$root/scripts/catalog" stamp)
+[[ -n $stamp1 && $stamp1 == "$stamp2" ]]
+mkdir -p "$fake/home/.config/omarchy/themes/fresh-theme/backgrounds"
+stamp3=$(HOME="$fake/home" OMARCHY_PATH="$fake/omarchy" THEMEBOOK_CATALOG_WRAPPED=1 "$root/scripts/catalog" stamp)
+[[ -n $stamp3 && $stamp3 != "$stamp1" ]]
+rm -rf "$fake/home/.config/omarchy/themes/fresh-theme"
+stamp4=$(HOME="$fake/home" OMARCHY_PATH="$fake/omarchy" THEMEBOOK_CATALOG_WRAPPED=1 "$root/scripts/catalog" stamp)
+[[ -n $stamp4 && $stamp4 != "$stamp3" ]]
+
 out=$("$root/scripts/catalog")
 echo "$out" | jq -e 'type == "array" and length > 0' >/dev/null
 echo "$out" | jq -e 'all(.[]; has("slug") and has("name") and has("source") and has("colors") and (.added | type == "number") and .added > 0 and (.ownedBackgrounds | type == "array") and (.appPreview | type == "string") and (.backgroundPosters | type == "object"))' >/dev/null

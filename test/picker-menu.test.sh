@@ -72,4 +72,57 @@ if ! grep -q '"appearance.themebook"' "$HOME/.config/omarchy/extensions/omarchy-
   echo "unload python restore removed ThemeBook row" >&2
   exit 1
 fi
+
+# Regression: braces inside multiline strings and comments must not corrupt
+# neighboring entries in either scripts/set-default-picker or Service.restoreMenuPy.
+cat >"$HOME/.config/omarchy/extensions/omarchy-menu.jsonc" <<'JSONC'
+{
+  // Header comment with { unmatched brace
+  "before.item": {"label": "Before {keep}", "action": "echo } still here"},
+  /* Block comment with } and { braces */
+  "appearance.theme": {
+    "label": "Theme } with brace",
+    "action": "omarchy-shell themebook pick || omarchy-shell shell summon omarchy.image-picker '{\"source\":\"themes\"}'"
+  },
+  "after.item": {"label": "After {keep}", "action": "true"}
+}
+JSONC
+
+"$root/scripts/set-default-picker" restore
+if grep -q '"appearance.theme"' "$HOME/.config/omarchy/extensions/omarchy-menu.jsonc"; then
+  echo "jsonc restore left appearance.theme" >&2
+  cat "$HOME/.config/omarchy/extensions/omarchy-menu.jsonc" >&2
+  exit 1
+fi
+if ! grep -q '"before.item"' "$HOME/.config/omarchy/extensions/omarchy-menu.jsonc" || ! grep -q '"after.item"' "$HOME/.config/omarchy/extensions/omarchy-menu.jsonc"; then
+  echo "jsonc restore corrupted neighboring entries" >&2
+  cat "$HOME/.config/omarchy/extensions/omarchy-menu.jsonc" >&2
+  exit 1
+fi
+
+# Same regression check through Service.restoreMenuPy
+cat >"$HOME/.config/omarchy/extensions/omarchy-menu.jsonc" <<'JSONC'
+{
+  // Comment with { brace
+  "before.item": {"label": "Before } keep"},
+  "appearance.theme": {
+    "label": "Theme } brace",
+    "action": "echo '{\"a\":1}'"
+  },
+  /* Comment with { brace */
+  "after.item": {"label": "After { keep"}
+}
+JSONC
+python3 -c "$(printf '%b' "$py")" "$HOME/.config/omarchy/extensions/omarchy-menu.jsonc"
+if grep -q '"appearance.theme"' "$HOME/.config/omarchy/extensions/omarchy-menu.jsonc"; then
+  echo "restoreMenuPy left appearance.theme on multiline brace entry" >&2
+  cat "$HOME/.config/omarchy/extensions/omarchy-menu.jsonc" >&2
+  exit 1
+fi
+if ! grep -q '"before.item"' "$HOME/.config/omarchy/extensions/omarchy-menu.jsonc" || ! grep -q '"after.item"' "$HOME/.config/omarchy/extensions/omarchy-menu.jsonc"; then
+  echo "restoreMenuPy corrupted neighboring entries" >&2
+  cat "$HOME/.config/omarchy/extensions/omarchy-menu.jsonc" >&2
+  exit 1
+fi
+
 echo "picker-menu ok"

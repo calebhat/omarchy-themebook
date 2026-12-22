@@ -3,7 +3,7 @@ const fs = require("fs")
 const path = require("path")
 const src = fs.readFileSync(path.join(__dirname, "..", "Model.js"), "utf8")
   .replace(/^\.pragma library\s*/, "")
-eval(src + "\nmodule.exports = { defaultConfig, normalizeConfig, flatten, destinationRows, clockPeriod, bumpHHMM, pruneConfig, dropThemeFromConfig, canDeleteFromOs, canRenameTheme, slugifyThemeName, themeTitle, backgroundOwned, mapRewrittenPath, rewriteConfigPaths, renameSlugInConfig, dropBackgroundPath, parseToolResult, toolErrorText, parseGitUpdateLine, gitUpdateSummary, hasGitThemes, toggleInList, moveInList, isValidSlug, isReservedSection, currentPeriod, sanitizeFolderName, isCollapsed, activeRule, themeSlugForBackground, moveFolderIds, parseTimeInput, formatTimeDisplay, formatHourMinute, hourIsPm, applyMeridiem, parseClockTime, pickerSections, fuzzyMatch, minutesOf, moveIdBefore, wallpaperCyclePaths, nextWallpaper, cycleFolderChoices, isReorderableSection, themeWallpaperPaths, cycleIntervalMs, cycleSlugs, syncThemeCycleState, activeWallpaperSpec, isScheduleActive, clearSchedule, scheduleActiveLabel, defaultWallpaper, applyDefaultPreviews, boundCatalog, foldersForSlug, addSlugToFolder, dropSlugFromFolder, replaceFolderThemes, setThemeFolders, colorKeys, normalizeHex, colorFor, paletteLines, paletteText, isLivePath, scheduleFolderChoices, scheduleTargetRows, folderHoldSlug, activeFolderCycle, stampFolderCycle, syncScheduleFolders }")
+eval(src + "\nmodule.exports = { defaultConfig, normalizeConfig, flatten, destinationRows, clockPeriod, bumpHHMM, pruneConfig, dropThemeFromConfig, canDeleteFromOs, canRenameTheme, slugifyThemeName, themeTitle, backgroundOwned, mapRewrittenPath, rewriteConfigPaths, renameSlugInConfig, dropBackgroundPath, parseToolResult, toolErrorText, parseGitUpdateLine, gitUpdateSummary, hasGitThemes, toggleInList, moveInList, isValidSlug, isReservedSection, currentPeriod, sanitizeFolderName, isCollapsed, activeRule, themeSlugForBackground, moveFolderIds, parseTimeInput, formatTimeDisplay, formatHourMinute, hourIsPm, applyMeridiem, parseClockTime, pickerSections, fuzzyMatch, minutesOf, moveIdBefore, wallpaperCyclePaths, nextWallpaper, cycleFolderChoices, isReorderableSection, themeWallpaperPaths, cycleIntervalMs, cycleSlugs, syncThemeCycleState, activeWallpaperSpec, isScheduleActive, clearSchedule, scheduleActiveLabel, defaultWallpaper, applyDefaultPreviews, boundCatalog, foldersForSlug, addSlugToFolder, dropSlugFromFolder, replaceFolderThemes, setThemeFolders, colorKeys, normalizeHex, colorFor, paletteLines, paletteText, formatAddedAgo, isLivePath, scheduleFolderChoices, scheduleTargetRows, folderHoldSlug, activeFolderCycle, stampFolderCycle, syncScheduleFolders }")
 
 const m = module.exports
 const cfg = m.normalizeConfig({
@@ -500,4 +500,13 @@ const noRecents = m.destinationRows(destThemes, m.normalizeConfig({
   sectionOrder: ["recents", "user"]
 }), "", "")
 if (noRecents.some(r => r.id === "recents" || r.section === "recents")) throw new Error("dest skips recents")
+const nowMs = Date.UTC(2026, 11, 22, 16, 0, 0)
+const nowSec = Math.floor(nowMs / 1000)
+if (m.formatAddedAgo(0, nowMs) !== "") throw new Error("zero stamp empty")
+if (m.formatAddedAgo(nowSec - 15, nowMs) !== "just now") throw new Error("just now")
+if (m.formatAddedAgo(nowSec - 5 * 60, nowMs) !== "5m ago") throw new Error("minutes ago")
+if (m.formatAddedAgo(nowSec - 3 * 3600, nowMs) !== "3h ago") throw new Error("hours ago")
+if (m.formatAddedAgo(nowSec - 4 * 86400, nowMs) !== "4d ago") throw new Error("days ago")
+if (!/Nov 7/.test(m.formatAddedAgo(Math.floor(Date.UTC(2026, 10, 7, 12, 0, 0) / 1000), nowMs))) throw new Error("same year date")
+if (!/2025/.test(m.formatAddedAgo(Math.floor(Date.UTC(2025, 10, 7, 12, 0, 0) / 1000), nowMs))) throw new Error("prior year date")
 console.log("model ok")

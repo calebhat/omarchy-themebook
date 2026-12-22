@@ -14,6 +14,9 @@ fi
 export GIT_TERMINAL_PROMPT=0
 MAX_THEMES=256
 MAX_DETAIL=240
+PER_FETCH_TIMEOUT=20
+TOTAL_DEADLINE=120
+START_SECONDS=$SECONDS
 USER_THEMES=$HOME/.config/omarchy/themes
 
 GIT_SAFE=(
@@ -28,10 +31,32 @@ git_safe() {
 
 fetch_origin() {
   local theme=$1
+  local rem=$(( TOTAL_DEADLINE - (SECONDS - START_SECONDS) ))
+  if (( rem <= 0 )); then
+    return 125
+  fi
+  local lim=$PER_FETCH_TIMEOUT
+  if (( rem < lim )); then
+    lim=$rem
+  fi
   if command -v timeout >/dev/null 2>&1; then
-    timeout --signal=TERM --kill-after=2s 45s git "${GIT_SAFE[@]}" -C "$theme" fetch --no-tags --recurse-submodules=no -- origin
+    timeout --signal=TERM --kill-after=2s "${lim}s" git "${GIT_SAFE[@]}" -C "$theme" fetch --no-tags --recurse-submodules=no -- origin
   else
-    git_safe -C "$theme" fetch --no-tags --recurse-submodules=no -- origin
+    python3 - "$lim" "$theme" "${GIT_SAFE[@]}" <<'PY'
+import subprocess, sys
+lim = float(sys.argv[1])
+theme = sys.argv[2]
+git_safe = sys.argv[3:]
+try:
+    r = subprocess.run(
+        ["git", *git_safe, "-C", theme, "fetch", "--no-tags", "--recurse-submodules=no", "--", "origin"],
+        timeout=lim,
+        check=False,
+    )
+    raise SystemExit(r.returncode)
+except subprocess.TimeoutExpired:
+    raise SystemExit(124)
+PY
   fi
 }
 
@@ -113,6 +138,11 @@ fi
 failed=0
 for theme in "${themes[@]}"; do
   slug=${theme##*/}
+  if (( SECONDS - START_SECONDS >= TOTAL_DEADLINE )); then
+    failed=1
+    emit_theme "$slug" failed "total check deadline exceeded"
+    continue
+  fi
   emit_theme "$slug" checking ""
   url=""
   url=$(git_safe -C "$theme" remote get-url origin 2>/dev/null) || url=""
@@ -136,6 +166,11 @@ for theme in "${themes[@]}"; do
   st=0
   out=""
   out=$(fetch_origin "$theme" 2>&1) || st=$?
+  if (( st == 125 )); then
+    failed=1
+    emit_theme "$slug" failed "total check deadline exceeded"
+    continue
+  fi
   if (( st == 124 || st == 137 )); then
     failed=1
     emit_theme "$slug" failed "timed out"

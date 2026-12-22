@@ -6,6 +6,7 @@ import QtQuick.Shapes
 import Quickshell
 import Quickshell.Wayland
 import qs.Commons
+import qs.Commons as Commons
 import "Model.js" as Model
 
 Item {
@@ -23,14 +24,13 @@ Item {
   property var imageArray: []
   property bool layoutSettled: false
 
-  readonly property color dimColor: Color.background
-  readonly property color foreground: Color.imagePicker.text
-  // Stock image picker dropped imagePicker.scrim in 4.5. menu.scrim is not
-  // always a color while the shell is still loading a plugin, so the dim is
-  // the same fallback Color.qml uses: half the foundational background.
-  readonly property color scrim: Util.alpha(Color.background, 0.5)
-  readonly property color selectedBorder: Color.imagePicker.selectedBorder
-  readonly property color unselectedBorder: Color.imagePicker.unselectedBorder
+  readonly property color dimColor: Commons.Color.background
+  readonly property color foreground: Commons.Color.imagePicker.text
+  // Stock image picker dropped imagePicker.scrim in 4.5; keep custom scrims on
+  // older shells and fall back to half the foundational background.
+  readonly property color scrim: Commons.Color.imagePicker.scrim ?? Util.alpha(Commons.Color.background, 0.5)
+  readonly property color selectedBorder: Commons.Color.imagePicker.selectedBorder
+  readonly property color unselectedBorder: Commons.Color.imagePicker.unselectedBorder
   property int expandedWidth: 768
   property int expandedHeight: 475
   property int sliceWidth: 108
@@ -159,8 +159,10 @@ Item {
   }
 
   function open() {
-    if (service && (!service.themes || !service.themes.length))
-      service.reloadCatalog()
+    if (service) {
+      if (!service.themes || !service.themes.length) service.reloadCatalog()
+      else if (typeof service.checkCatalog === "function") service.checkCatalog()
+    }
     var p = service && service.config ? service.config.picker : null
     var def = p && p.defaultFolder ? p.defaultFolder : "all"
     folderId = (p && p.lastFolder) ? p.lastFolder : (def || "all")
@@ -467,11 +469,11 @@ Item {
                 width: Math.max(Style.space(88), folderLab.implicitWidth + Style.space(20))
                 radius: Style.cornerRadius
                 color: current
-                  ? Util.alpha(Color.accent, rowFocus ? 0.42 : 0.22)
+                  ? Util.alpha(Commons.Color.accent, rowFocus ? 0.42 : 0.22)
                   : Util.alpha(root.foreground, rowFocus ? 0.12 : 0.06)
                 border.width: current && rowFocus ? 2 : 1
                 border.color: current
-                  ? Color.accent
+                  ? Commons.Color.accent
                   : Util.alpha(root.foreground, rowFocus ? 0.28 : 0.12)
                 Text {
                   textFormat: Text.PlainText

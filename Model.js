@@ -1811,3 +1811,20 @@ function paletteLines(colors) {
 function paletteText(colors) {
   return paletteLines(colors).join("\n")
 }
+
+function formatAddedAgo(unixSec, nowMs) {
+  var stamp = Number(unixSec)
+  if (!isFinite(stamp) || stamp <= 0 || stamp > 1e12) return ""
+  var now = isFinite(Number(nowMs)) && Number(nowMs) > 0 ? Number(nowMs) : Date.now()
+  var diff = Math.max(0, Math.floor(now / 1000) - Math.floor(stamp))
+  if (diff < 60) return "just now"
+  if (diff < 3600) return Math.floor(diff / 60) + "m ago"
+  if (diff < 86400) return Math.floor(diff / 3600) + "h ago"
+  if (diff < 30 * 86400) return Math.floor(diff / 86400) + "d ago"
+  var months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+  var d = new Date(Math.floor(stamp) * 1000)
+  var cur = new Date(now)
+  var label = months[d.getMonth()] + " " + d.getDate()
+  if (d.getFullYear() !== cur.getFullYear()) label += ", " + d.getFullYear()
+  return label
+}

@@ -11,60 +11,229 @@ mkdir -p "$(dirname "$MENU")"
 # override cannot break Appearance > Theme / Super+Ctrl+T.
 ENTRY='  "appearance.theme": {"icon":"󰸌","label":"Theme","aliases":["theme","themes"],"action":"omarchy-shell themebook pick || omarchy-shell shell summon omarchy.image-picker '"'"'{\"source\":\"themes\"}'"'"'"}'
 
-strip_theme_override() {
-  python3 - "$MENU" <<'PY'
-import pathlib, sys
-path = pathlib.Path(sys.argv[1])
-if not path.exists():
-    raise SystemExit(0)
-lines = path.read_text().splitlines(True)
-out = []
-skip_depth = 0
-for line in lines:
-    stripped = line.lstrip()
-    if skip_depth > 0:
-        skip_depth += line.count("{") - line.count("}")
-        continue
-    if stripped.startswith('"style.theme"') or stripped.startswith('"appearance.theme"'):
-        delta = line.count("{") - line.count("}")
-        if delta > 0:
-            skip_depth = delta
-        continue
-    if stripped.startswith('"style.themebook"'):
-        out.append(line.replace('"style.themebook"', '"appearance.themebook"', 1))
-        continue
-    out.append(line)
-text = "".join(out).replace(",\n}", "\n}")
-path.write_text(text)
-PY
-}
+run_menu_edit() {
+  local mode=$1
+  python3 - "$MENU" "$mode" "$ENTRY" <<'PY'
+import json, os, pathlib, re, sys, tempfile
 
-insert_theme_override() {
-  python3 - "$MENU" "$ENTRY" <<'PY'
-import pathlib, sys
 path = pathlib.Path(sys.argv[1])
-entry = sys.argv[2]
-text = path.read_text() if path.exists() else "{\n}\n"
-idx = text.rfind("}")
-if idx < 0:
-    path.write_text("{\n" + entry + "\n}\n")
-    raise SystemExit(0)
-before = text[:idx].rstrip()
-if before.endswith("{") or before.endswith(","):
-    inserted = before + "\n" + entry + "\n"
+mode = sys.argv[2]
+entry = sys.argv[3]
+DROP_KEYS = {"style.theme", "appearance.theme"}
+
+
+def lex_jsonc(s: str):
+    """Yield (kind, start, end, text) tokens ignoring comments/strings safely."""
+    n = len(s)
+    i = 0
+    while i < n:
+        c = s[i]
+        if c in " \t\r\n":
+            i += 1
+            continue
+        if c == "/" and i + 1 < n and s[i + 1] == "/":
+            j = s.find("\n", i + 2)
+            end = n if j < 0 else j
+            yield ("comment", i, end, s[i:end])
+            i = end
+            continue
+        if c == "/" and i + 1 < n and s[i + 1] == "*":
+            j = s.find("*/", i + 2)
+            if j < 0:
+                raise ValueError("unterminated block comment")
+            end = j + 2
+            yield ("comment", i, end, s[i:end])
+            i = end
+            continue
+        if c == '"':
+            j = i + 1
+            while j < n:
+                ch = s[j]
+                if ch == "\\":
+                    j += 2
+                    continue
+                if ch == '"':
+                    j += 1
+                    break
+                j += 1
+            else:
+                raise ValueError("unterminated string")
+            yield ("string", i, j, s[i:j])
+            i = j
+            continue
+        if c in "{}[]:,":
+            yield (c, i, i + 1, c)
+            i += 1
+            continue
+        j = i
+        while j < n and s[j] not in ' \t\r\n{}[]:,"/' :
+            j += 1
+        if j == i:
+            j = i + 1
+        yield ("other", i, j, s[i:j])
+        i = j
+
+
+def validate_jsonc(s: str) -> None:
+    parts = []
+    for kind, _st, _en, tok in lex_jsonc(s):
+        if kind == "comment":
+            continue
+        parts.append(tok)
+    compact = " ".join(parts)
+    # Strip trailing commas before } or ] (valid in JSONC, invalid in strict JSON)
+    compact = re.sub(r",\s*([}\]])", r"\1", compact)
+    data = json.loads(compact)
+    if not isinstance(data, dict):
+        raise ValueError("root must be a JSON object")
+
+
+def find_top_level_props(s: str):
+    """Return (open_brace_pos, close_brace_pos, list of (key, start, end, comma_end))."""
+    toks = [t for t in lex_jsonc(s) if t[0] != "comment"]
+    if not toks or toks[0][0] != "{":
+        raise ValueError("not a JSON object")
+    open_pos = toks[0][1]
+    depth = 0
+    close_pos = -1
+    props = []
+    i = 0
+    n = len(toks)
+    while i < n:
+        kind, st, en, raw = toks[i]
+        if kind == "{":
+            depth += 1
+            i += 1
+            continue
+        if kind == "}":
+            depth -= 1
+            if depth == 0:
+                close_pos = st
+                break
+            i += 1
+            continue
+        if depth == 1 and kind == "string" and i + 1 < n and toks[i + 1][0] == ":":
+            key = json.loads(raw)
+            prop_start = st
+            i += 2  # skip key and ':'
+            # Consume value until depth returns to 1 and next is ',' or '}'
+            val_depth = 0
+            while i < n:
+                vk, _vst, ven, _vraw = toks[i]
+                if vk in "{[":
+                    val_depth += 1
+                elif vk in "}]":
+                    if val_depth == 0 and vk == "}":
+                        break
+                    val_depth -= 1
+                elif vk == "," and val_depth == 0:
+                    break
+                i += 1
+            prop_end = toks[i - 1][2]
+            comma_end = prop_end
+            has_comma = False
+            if i < n and toks[i][0] == ",":
+                comma_end = toks[i][2]
+                has_comma = True
+                i += 1
+            props.append((key, prop_start, prop_end, comma_end, has_comma, st, en))
+            continue
+        i += 1
+    if close_pos < 0:
+        raise ValueError("unclosed root object")
+    return open_pos, close_pos, props
+
+
+def atomic_write(target: pathlib.Path, content: str) -> None:
+    fd, tmp_name = tempfile.mkstemp(prefix=target.name + ".", dir=str(target.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(content)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, target)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def strip_override(text: str) -> str:
+    open_pos, close_pos, props = find_top_level_props(text)
+    edits = []
+    kept_indices = []
+    for idx, (key, pstart, pend, cend, has_comma, kst, ken) in enumerate(props):
+        if key in DROP_KEYS:
+            # Expand to include leading spaces on the same line and trailing newline
+            ls = pstart
+            while ls > open_pos + 1 and text[ls - 1] in " \t":
+                ls -= 1
+            re_end = cend
+            while re_end < close_pos and text[re_end] in " \t":
+                re_end += 1
+            if re_end < close_pos and text[re_end] == "\n":
+                re_end += 1
+            edits.append((ls, re_end, ""))
+        else:
+            kept_indices.append(idx)
+            if key == "style.themebook":
+                edits.append((kst, ken, '"appearance.themebook"'))
+
+    # If the last kept property had a comma and all following properties were dropped,
+    # remove that trailing comma so strict JSON parsers stay happy.
+    if kept_indices:
+        last_idx = kept_indices[-1]
+        if last_idx < len(props) - 1:
+            _k, _ps, pend, cend, has_comma, _kst, _ken = props[last_idx]
+            if has_comma:
+                edits.append((pend, cend, ""))
+
+    out = text
+    for st, en, rep in sorted(edits, key=lambda e: e[0], reverse=True):
+        out = out[:st] + rep + out[en:]
+    return out
+
+
+def insert_override(text: str, entry_line: str) -> str:
+    open_pos, close_pos, props = find_top_level_props(text)
+    if not props:
+        before = text[:close_pos].rstrip()
+        return before + "\n" + entry_line + "\n" + text[close_pos:]
+    last = props[-1]
+    _k, _ps, pend, cend, has_comma, _kst, _ken = last
+    if has_comma:
+        out = text[:close_pos].rstrip() + "\n" + entry_line + "\n" + text[close_pos:]
+    else:
+        out = text[:pend] + "," + text[pend:close_pos].rstrip() + "\n" + entry_line + "\n" + text[close_pos:]
+    return out
+
+
+if mode == "restore":
+    if not path.exists():
+        raise SystemExit(0)
+    raw = path.read_text(encoding="utf-8")
+    updated = strip_override(raw)
+    validate_jsonc(updated)
+    atomic_write(path, updated)
+elif mode == "replace":
+    raw = path.read_text(encoding="utf-8") if path.exists() else "{\n}\n"
+    stripped = strip_override(raw)
+    updated = insert_override(stripped, entry)
+    validate_jsonc(updated)
+    atomic_write(path, updated)
 else:
-    inserted = before + ",\n" + entry + "\n"
-path.write_text(inserted + text[idx:])
+    raise SystemExit(1)
 PY
 }
 
 case ${1:-} in
   replace)
-    strip_theme_override
-    insert_theme_override
+    run_menu_edit replace
     ;;
   restore)
-    strip_theme_override
+    run_menu_edit restore
     ;;
   *)
     echo "Usage: set-default-picker replace|restore" >&2

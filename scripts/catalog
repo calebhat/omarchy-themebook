@@ -1,432 +1,537 @@
-#!/bin/bash
-# Emit JSON for every installed Omarchy theme (user overlays win on slug).
+#!/usr/bin/env python3
+"""Emit JSON for every installed Omarchy theme (user overlays win on slug)."""
 
-set -euo pipefail
+import ctypes
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
 
-# One deadline for the whole producer: TERM, then KILL. Do not stack
-# a 5s find timeout per theme (256 × 5s would be unbounded in practice).
-if [[ ${THEMEBOOK_CATALOG_WRAPPED:-0} != 1 ]] && command -v timeout >/dev/null 2>&1; then
-  export THEMEBOOK_CATALOG_WRAPPED=1
-  exec timeout --signal=TERM --kill-after=2s 12s /bin/bash "$0" "$@"
-fi
+MAX_THEMES = 256
+MAX_BACKGROUNDS = 48
+MAX_PATH_BYTES = 512
+MAX_JSON_BYTES = 1048576
+MAX_CONFIG_BYTES = 262144
 
-USER_THEMES_PATH="$HOME/.config/omarchy/themes"
-OMARCHY_THEMES_PATH="${OMARCHY_PATH:-/usr/share/omarchy}/themes"
-CURRENT_THEME=$(tr -d '\n' <"$HOME/.local/state/omarchy/current/theme.name" 2>/dev/null || true)
-CURRENT_BG=$(readlink -f "$HOME/.local/state/omarchy/current/background" 2>/dev/null || true)
-MAX_THEMES=256
-MAX_BACKGROUNDS=48
-MAX_PATH_BYTES=512
-MAX_JSON_BYTES=1048576
+IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp"}
+VIDEO_EXTS = {".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi"}
+MEDIA_EXTS = IMAGE_EXTS | VIDEO_EXTS
+PREVIEW_NAMES = (
+    "preview.png",
+    "preview.jpg",
+    "preview.jpeg",
+    "preview.webp",
+    "preview.gif",
+    "preview.bmp",
+)
+COLOR_KEYS = (
+    "accent",
+    "background",
+    "foreground",
+    "red",
+    "orange",
+    "yellow",
+    "green",
+    "cyan",
+    "blue",
+    "magenta",
+    "mode",
+)
 
-capped_find() {
-  local max=$1
-  shift
-  "$@" 2>/dev/null | head -n "$max" || true
-}
+SLUG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+COLOR_LINE_RE = re.compile(r"^\s*([a-zA-Z0-9_]+)\s*=\s*\"?([^\"#\s]+)")
 
-runtime_dir=${XDG_RUNTIME_DIR:-$HOME/.cache/omarchy}
-mkdir -p "$runtime_dir"
-tmp=$(mktemp "$runtime_dir/themebook-catalog.XXXXXX")
-cleanup() { rm -f "$tmp"; }
-on_term() { printf '[]\n'; cleanup; exit 0; }
-trap cleanup EXIT
-trap on_term TERM
-theme_count=0
 
-DEFAULTS_JSON="{}"
-cfg_file=$HOME/.config/omarchy/themebook.json
-if [[ -f $cfg_file ]]; then
-  cfg_size=$(stat -c%s "$cfg_file" 2>/dev/null || echo 0)
-  if (( cfg_size > 0 && cfg_size <= 262144 )); then
-    DEFAULTS_JSON=$(head -c 262144 "$cfg_file")
-  fi
-fi
+class _StatxTimestamp(ctypes.Structure):
+    _fields_ = [
+        ("tv_sec", ctypes.c_int64),
+        ("tv_nsec", ctypes.c_uint32),
+        ("__reserved", ctypes.c_int32),
+    ]
 
-json_room() {
-  local size=0
-  [[ -f $tmp ]] && size=$(stat -c%s "$tmp")
-  (( size < MAX_JSON_BYTES ))
-}
 
-short_path() {
-  (( ${#1} <= MAX_PATH_BYTES ))
-}
+class _Statx(ctypes.Structure):
+    _fields_ = [
+        ("stx_mask", ctypes.c_uint32),
+        ("stx_blksize", ctypes.c_uint32),
+        ("stx_attributes", ctypes.c_uint64),
+        ("stx_nlink", ctypes.c_uint32),
+        ("stx_uid", ctypes.c_uint32),
+        ("stx_gid", ctypes.c_uint32),
+        ("stx_mode", ctypes.c_uint16),
+        ("__spare0", ctypes.c_uint16),
+        ("stx_ino", ctypes.c_uint64),
+        ("stx_size", ctypes.c_uint64),
+        ("stx_blocks", ctypes.c_uint64),
+        ("stx_attributes_mask", ctypes.c_uint64),
+        ("stx_atime", _StatxTimestamp),
+        ("stx_btime", _StatxTimestamp),
+        ("stx_ctime", _StatxTimestamp),
+        ("stx_mtime", _StatxTimestamp),
+        ("stx_rdev_major", ctypes.c_uint32),
+        ("stx_rdev_minor", ctypes.c_uint32),
+        ("stx_dev_major", ctypes.c_uint32),
+        ("stx_dev_minor", ctypes.c_uint32),
+        ("stx_mnt_id", ctypes.c_uint64),
+        ("stx_dio_mem_align", ctypes.c_uint32),
+        ("stx_dio_offset_align", ctypes.c_uint32),
+        ("__spare3", ctypes.c_uint64 * 12),
+    ]
 
-path_allowed() {
-  local file=$1
-  local slug=$2
-  local real theme_real
-  real=$(realpath -e "$file" 2>/dev/null) || return 1
-  theme_real=$(realpath -e "$USER_THEMES_PATH/$slug" 2>/dev/null || true)
-  if [[ -n $theme_real && $real == "$theme_real/"* ]]; then
+
+_AT_FDCWD = -100
+_AT_SYMLINK_NOFOLLOW = 0x100
+_STATX_MTIME = 0x00000040
+_STATX_BTIME = 0x00000800
+
+try:
+    _LIBC = ctypes.CDLL("libc.so.6")
+    _STATX_FN = _LIBC.statx
+except Exception:
+    _STATX_FN = None
+
+
+def _lstat_times(path: str) -> tuple[int, int]:
+    """Return (btime_sec, mtime_sec) without following symlinks."""
+    if _STATX_FN is not None:
+        buf = _Statx()
+        try:
+            raw = os.fsencode(path)
+            rc = _STATX_FN(
+                _AT_FDCWD,
+                raw,
+                _AT_SYMLINK_NOFOLLOW,
+                _STATX_MTIME | _STATX_BTIME,
+                ctypes.byref(buf),
+            )
+            if rc == 0:
+                btime = buf.stx_btime.tv_sec if (buf.stx_mask & _STATX_BTIME) else 0
+                mtime = buf.stx_mtime.tv_sec if (buf.stx_mask & _STATX_MTIME) else 0
+                return (max(0, int(btime)), max(0, int(mtime)))
+        except OSError:
+            pass
+    try:
+        st = os.lstat(path)
+        return (0, max(0, int(st.st_mtime)))
+    except OSError:
+        return (0, 0)
+
+
+def entry_added(path: str) -> int:
+    btime, mtime = _lstat_times(path)
+    return btime if btime > 0 else mtime
+
+
+def realpath_existing(path: str) -> str:
+    if not path or not os.path.exists(path):
+        return ""
+    try:
+        return os.path.realpath(path)
+    except OSError:
+        return ""
+
+
+def short_path(path: str) -> bool:
+    return len(path.encode("utf-8", "surrogateescape")) <= MAX_PATH_BYTES
+
+
+def title_case(slug: str) -> str:
+    return " ".join(
+        (part[0].upper() + part[1:]) if part else "" for part in slug.split("-")
+    )
+
+
+def is_video(path: str) -> bool:
+    return os.path.splitext(path)[1].lower() in VIDEO_EXTS
+
+
+def is_image(path: str) -> bool:
+    return os.path.splitext(path)[1].lower() in IMAGE_EXTS
+
+
+def is_media(path: str) -> bool:
+    return os.path.splitext(path)[1].lower() in MEDIA_EXTS
+
+
+def compute_stamp(user_themes: str, stock_themes: str, extra_bgs: str) -> str:
+    entries: list[str] = []
+
+    def add_dir(d: str, include_bgs: bool) -> None:
+        if not os.path.isdir(d):
+            return
+        entries.append(d)
+        try:
+            with os.scandir(d) as it:
+                names = sorted(e.name for e in it)
+        except OSError:
+            return
+        for name in names:
+            p = os.path.join(d, name)
+            entries.append(p)
+            if include_bgs:
+                bg = os.path.join(p, "backgrounds")
+                if os.path.isdir(bg):
+                    entries.append(bg)
+
+    add_dir(user_themes, True)
+    add_dir(stock_themes, False)
+    add_dir(extra_bgs, False)
+
+    if not entries:
+        return "empty"
+
+    h = hashlib.md5()
+    for p in entries:
+        btime, mtime = _lstat_times(p)
+        h.update(f"{p}:{btime}:{mtime}\n".encode("utf-8", "surrogateescape"))
+    return h.hexdigest()
+
+
+def parse_colors(colors_file: str) -> dict[str, str]:
+    out = {k: "" for k in COLOR_KEYS}
+    if not colors_file or not os.path.isfile(colors_file):
+        return out
+    try:
+        with open(colors_file, "r", encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                m = COLOR_LINE_RE.match(line)
+                if not m:
+                    continue
+                key = m.group(1)
+                if key in out and not out[key]:
+                    val = m.group(2)
+                    out[key] = val.lower() if key == "mode" else val
+    except OSError:
+        pass
+    return out
+
+
+def make_swatch(home: str, slug: str, colors_file: str, colors: dict[str, str]) -> str:
+    swatch_dir = os.path.join(home, ".cache", "omarchy", "themebook", "swatches")
+    out = os.path.join(swatch_dir, f"{slug}.jpg")
+    try:
+        os.makedirs(swatch_dir, exist_ok=True)
+    except OSError:
+        return ""
+    bg = colors.get("background") or "#1a1a1a"
+    ac = colors.get("accent") or "#888888"
+    if os.path.isfile(out):
+        try:
+            if not os.path.isfile(colors_file) or os.path.getmtime(out) > os.path.getmtime(colors_file):
+                return out
+        except OSError:
+            pass
+    magick = shutil.which("magick")
+    if magick:
+        try:
+            subprocess.run(
+                [
+                    magick,
+                    "-size",
+                    "1536x864",
+                    f"xc:{bg}",
+                    "-fill",
+                    ac,
+                    "-draw",
+                    "rectangle 0,700 1536,864",
+                    out,
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                check=True,
+                timeout=3,
+            )
+            return out
+        except Exception:
+            return ""
+    return ""
+
+
+def lookup_thumb(image: str, cache_dir: str, video_only: bool = False) -> str:
+    if not image or not os.path.isfile(image):
+        return ""
+    vid = is_video(image)
+    if video_only and not vid:
+        return ""
+    try:
+        st = os.stat(image)
+    except OSError:
+        return "" if (vid or video_only) else image
+    sig = f"{st.st_size}:{int(st.st_mtime)}"
+    digest = hashlib.md5(f"{image}\t{sig}".encode("utf-8", "surrogateescape")).hexdigest()
+    thumb = os.path.join(cache_dir, f"{digest}.jpg")
+    if os.path.isfile(thumb):
+        return thumb
+    return "" if (vid or video_only) else image
+
+
+def scan_regular_files(directory: str, exts: set[str]) -> list[str]:
+    """List regular files directly inside directory without following directory symlinks."""
+    if not os.path.isdir(directory) or os.path.islink(directory):
+        return []
+    found: list[str] = []
+    try:
+        with os.scandir(directory) as it:
+            for entry in it:
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                except OSError:
+                    continue
+                if os.path.splitext(entry.name)[1].lower() in exts:
+                    found.append(entry.path)
+                    if len(found) >= MAX_BACKGROUNDS:
+                        break
+    except OSError:
+        return []
+    found.sort()
+    return found
+
+
+def main() -> int:
+    def _on_timeout(_signum, _frame):
+        sys.stdout.write("[]\n")
+        sys.stdout.flush()
+        os._exit(0)
+
+    signal.signal(signal.SIGALRM, _on_timeout)
+    signal.signal(signal.SIGTERM, _on_timeout)
+    signal.alarm(12)
+
+    home = os.environ.get("HOME", "")
+    omarchy_path = os.environ.get("OMARCHY_PATH") or "/usr/share/omarchy"
+    user_themes_path = os.path.join(home, ".config", "omarchy", "themes")
+    stock_themes_path = os.path.join(omarchy_path, "themes")
+    extra_bgs_root = os.path.join(home, ".config", "omarchy", "backgrounds")
+
+    if len(sys.argv) > 1 and sys.argv[1] == "stamp":
+        sys.stdout.write(compute_stamp(user_themes_path, stock_themes_path, extra_bgs_root) + "\n")
+        return 0
+
+    current_theme = ""
+    try:
+        with open(os.path.join(home, ".local", "state", "omarchy", "current", "theme.name"), "r", encoding="utf-8", errors="ignore") as f:
+            current_theme = f.read().replace("\n", "")
+    except OSError:
+        pass
+
+    current_bg = realpath_existing(
+        os.path.join(home, ".local", "state", "omarchy", "current", "background")
+    )
+
+    default_wallpapers: dict[str, str] = {}
+    cfg_file = os.path.join(home, ".config", "omarchy", "themebook.json")
+    try:
+        if os.path.isfile(cfg_file) and os.path.getsize(cfg_file) <= MAX_CONFIG_BYTES:
+            with open(cfg_file, "r", encoding="utf-8", errors="ignore") as f:
+                cfg = json.loads(f.read(MAX_CONFIG_BYTES))
+            if isinstance(cfg, dict) and isinstance(cfg.get("defaultWallpapers"), dict):
+                default_wallpapers = cfg["defaultWallpapers"]
+    except Exception:
+        pass
+
+    xdg_cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(home, ".cache")
+    thumb_cache = os.path.join(xdg_cache, "omarchy", "image-selector")
+    stock_root_real = realpath_existing(stock_themes_path)
+
+    def path_allowed(file_path: str, slug: str, user_theme_real: str, stock_theme_real: str, extra_prefix: str) -> str:
+        real = realpath_existing(file_path)
+        if not real:
+            return ""
+        if user_theme_real and real.startswith(user_theme_real + "/"):
+            return real
+        if stock_theme_real and real.startswith(stock_theme_real + "/"):
+            return real
+        if real.startswith(extra_prefix):
+            return real
+        return ""
+
+    def background_owned(real: str, user_theme_real: str, extra_real: str) -> bool:
+        if not real or not os.path.isfile(real):
+            return False
+        if stock_root_real and real.startswith(stock_root_real + "/"):
+            return False
+        if extra_real and real.startswith(extra_real + "/"):
+            return True
+        return bool(user_theme_real and real.startswith(user_theme_real + "/backgrounds/"))
+
+    def build_theme(slug: str, theme_path: str, source: str) -> dict | None:
+        if not SLUG_RE.match(slug) or ".." in slug:
+            return None
+
+        user_theme_real = realpath_existing(os.path.join(user_themes_path, slug))
+        stock_theme_real = realpath_existing(os.path.join(stock_themes_path, slug))
+        extra_dir = os.path.join(extra_bgs_root, slug)
+        extra_real = realpath_existing(extra_dir)
+        extra_prefix = extra_dir + "/"
+
+        added = entry_added(theme_path)
+
+        colors_file = os.path.join(theme_path, "colors.toml")
+        if not os.path.isfile(colors_file):
+            colors_file = ""
+        colors = parse_colors(colors_file)
+
+        # App preview (theme-root mockup)
+        app_preview_path = ""
+        for pname in PREVIEW_NAMES:
+            cand = os.path.join(theme_path, pname)
+            if os.path.isfile(cand) and short_path(cand):
+                real = path_allowed(cand, slug, user_theme_real, stock_theme_real, extra_prefix)
+                if real:
+                    app_preview_path = real
+                    break
+
+        # Backgrounds in theme/backgrounds (images for preview + all media for backgrounds list)
+        bg_dir = os.path.join(theme_path, "backgrounds")
+        theme_media = scan_regular_files(bg_dir, MEDIA_EXTS)
+        extra_media = scan_regular_files(extra_dir, MEDIA_EXTS)
+
+        # Preview resolution: app_preview -> identity background -> first image -> swatch
+        preview = app_preview_path
+        if not preview:
+            id_re = re.compile(rf"^[0-9]+[-_]{re.escape(slug)}$")
+            first_img = ""
+            for cand in theme_media:
+                if not is_image(cand) or not short_path(cand):
+                    continue
+                real = path_allowed(cand, slug, user_theme_real, stock_theme_real, extra_prefix)
+                if not real:
+                    continue
+                if not first_img:
+                    first_img = real
+                stem = os.path.splitext(os.path.basename(cand))[0]
+                if stem == slug or id_re.match(stem):
+                    preview = real
+                    break
+            if not preview:
+                preview = first_img
+        if not preview and colors_file:
+            preview = make_swatch(home, slug, colors_file, colors)
+
+        # Default wallpaper override from config
+        default_bg = default_wallpapers.get(slug)
+        if (
+            isinstance(default_bg, str)
+            and default_bg
+            and short_path(default_bg)
+            and os.path.isfile(default_bg)
+        ):
+            real_def = path_allowed(default_bg, slug, user_theme_real, stock_theme_real, extra_prefix)
+            if real_def:
+                preview = real_def
+
+        thumbnail = lookup_thumb(preview, thumb_cache) if preview else ""
+
+        # Combined backgrounds list
+        combined = sorted(set(extra_media) | set(theme_media))[:MAX_BACKGROUNDS]
+        backgrounds: list[str] = []
+        owned_backgrounds: list[str] = []
+        background_posters: dict[str, str] = {}
+        for cand in combined:
+            if not short_path(cand):
+                continue
+            real = path_allowed(cand, slug, user_theme_real, stock_theme_real, extra_prefix)
+            if not real or not short_path(real):
+                continue
+            backgrounds.append(real)
+            if background_owned(real, user_theme_real, extra_real):
+                owned_backgrounds.append(real)
+            if is_video(real):
+                poster = lookup_thumb(real, thumb_cache, video_only=True)
+                if poster and short_path(poster):
+                    background_posters[real] = poster
+
+        return {
+            "slug": slug,
+            "name": title_case(slug),
+            "path": theme_path,
+            "source": source,
+            "preview": preview,
+            "appPreview": app_preview_path,
+            "thumbnail": thumbnail,
+            "mode": colors["mode"],
+            "current": slug == current_theme,
+            "git": os.path.isdir(os.path.join(theme_path, ".git")),
+            "added": added,
+            "backgrounds": backgrounds[:MAX_BACKGROUNDS],
+            "ownedBackgrounds": owned_backgrounds[:MAX_BACKGROUNDS],
+            "backgroundPosters": background_posters,
+            "currentBackground": current_bg,
+            "colors": {
+                "accent": colors["accent"],
+                "background": colors["background"],
+                "foreground": colors["foreground"],
+                "red": colors["red"],
+                "orange": colors["orange"],
+                "yellow": colors["yellow"],
+                "green": colors["green"],
+                "cyan": colors["cyan"],
+                "blue": colors["blue"],
+                "magenta": colors["magenta"],
+            },
+        }
+
+    # Discover user themes (dirs or symlinks to dirs/anything)
+    user_slugs: list[str] = []
+    if os.path.isdir(user_themes_path):
+        try:
+            with os.scandir(user_themes_path) as it:
+                for entry in it:
+                    try:
+                        if entry.is_symlink() or entry.is_dir(follow_symlinks=True):
+                            user_slugs.append(entry.name)
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+    user_slugs.sort()
+    user_slugs = user_slugs[:MAX_THEMES]
+    user_set = set(user_slugs)
+
+    themes: list[dict] = []
+
+    if os.path.isdir(stock_themes_path):
+        stock_slugs: list[str] = []
+        try:
+            with os.scandir(stock_themes_path) as it:
+                for entry in it:
+                    try:
+                        if entry.is_dir(follow_symlinks=True):
+                            stock_slugs.append(entry.name)
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+        stock_slugs.sort()
+        for slug in stock_slugs[:MAX_THEMES]:
+            if slug in user_set or len(themes) >= MAX_THEMES:
+                continue
+            item = build_theme(slug, os.path.join(stock_themes_path, slug), "stock")
+            if item is not None:
+                themes.append(item)
+
+    for slug in user_slugs:
+        if len(themes) >= MAX_THEMES:
+            break
+        item = build_theme(slug, os.path.join(user_themes_path, slug), "user")
+        if item is not None:
+            themes.append(item)
+
+    themes.sort(key=lambda t: t["name"])
+    themes = themes[:MAX_THEMES]
+
+    payload = json.dumps(themes, separators=(",", ":"))
+    if len(payload.encode("utf-8")) > MAX_JSON_BYTES:
+        sys.stdout.write("[]\n")
+        return 0
+    sys.stdout.write(payload + "\n")
     return 0
-  fi
-  theme_real=$(realpath -e "$OMARCHY_THEMES_PATH/$slug" 2>/dev/null || true)
-  if [[ -n $theme_real && $real == "$theme_real/"* ]]; then
-    return 0
-  fi
-  [[ $real == "$HOME/.config/omarchy/backgrounds/$slug/"* ]]
-}
 
-title_case() {
-  sed -E 's/(^|-)([a-z])/\1\u\2/g; s/-/ /g' <<<"$1"
-}
 
-# Prefer slug.png / 0-slug.jpg over lexicographic first (0-other.jpg).
-identity_background() {
-  local theme_path=$1
-  local slug=$2
-  local candidate base stem
-  [[ -d $theme_path/backgrounds ]] || return 0
-  while IFS= read -r candidate; do
-    short_path "$candidate" || continue
-    path_allowed "$candidate" "$slug" || continue
-    base=${candidate##*/}
-    stem=${base%.*}
-    if [[ $stem == "$slug" || $stem =~ ^[0-9]+[-_]$slug$ ]]; then
-      realpath -e "$candidate"
-      return
-    fi
-  done < <(capped_find "$MAX_BACKGROUNDS" find -P "$theme_path/backgrounds" -maxdepth 1 -type f \
-    \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.gif' -o -iname '*.bmp' -o -iname '*.webp' \) \
-    -print | sort)
-}
-
-# The theme-root mockup that shows apps. Wallpapers live under backgrounds/.
-app_preview() {
-  local theme_path=$1
-  local slug=$2
-  local preview_name candidate
-  for preview_name in preview.png preview.jpg preview.jpeg preview.webp preview.gif preview.bmp; do
-    candidate=$theme_path/$preview_name
-    if [[ -f $candidate ]] && short_path "$candidate" && path_allowed "$candidate" "$slug"; then
-      realpath -e "$candidate"
-      return
-    fi
-  done
-}
-
-find_preview() {
-  local theme_path=$1
-  local slug=${theme_path##*/}
-  local preview_name candidate identity
-  for preview_name in preview.png preview.jpg preview.jpeg preview.webp preview.gif preview.bmp; do
-    candidate=$theme_path/$preview_name
-    if [[ -f $candidate ]] && short_path "$candidate" && path_allowed "$candidate" "$slug"; then
-      realpath -e "$candidate"
-      return
-    fi
-  done
-  identity=$(identity_background "$theme_path" "$slug")
-  if [[ -n $identity ]]; then
-    printf '%s\n' "$identity"
-    return
-  fi
-  if [[ -d $theme_path/backgrounds ]]; then
-    while IFS= read -r candidate; do
-      if short_path "$candidate" && path_allowed "$candidate" "$slug"; then
-        realpath -e "$candidate"
-        return
-      fi
-    done < <(capped_find "$MAX_BACKGROUNDS" find -P "$theme_path/backgrounds" -maxdepth 1 -type f \
-      \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.gif' -o -iname '*.bmp' -o -iname '*.webp' \) \
-      -print | sort)
-  fi
-  if [[ -f $theme_path/colors.toml ]]; then
-    make_swatch "$slug" "$theme_path/colors.toml" || true
-  fi
-  return 0
-}
-
-# 1 if the file lives in the user theme or the extra-backgrounds dir.
-# Packaged files under the stock tree are 0 even when a symlink points at them.
-background_owned() {
-  local real=$1
-  local slug=$2
-  local stock_root_real theme_real extra_real
-  [[ -n $real && -f $real ]] || return 1
-  stock_root_real=$(realpath -e "$OMARCHY_THEMES_PATH" 2>/dev/null || true)
-  if [[ -n $stock_root_real && $real == "$stock_root_real/"* ]]; then
-    return 1
-  fi
-  extra_real=$(realpath -e "$HOME/.config/omarchy/backgrounds/$slug" 2>/dev/null || true)
-  if [[ -n $extra_real && $real == "$extra_real/"* ]]; then
-    return 0
-  fi
-  theme_real=$(realpath -e "$USER_THEMES_PATH/$slug" 2>/dev/null || true)
-  [[ -n $theme_real && $real == "$theme_real/backgrounds/"* ]]
-}
-
-list_backgrounds() {
-  local theme_path=$1
-  local slug=${theme_path##*/}
-  local user_bg=$HOME/.config/omarchy/backgrounds/$slug
-  local candidate real owned
-  {
-    if [[ -d $user_bg ]]; then
-      capped_find "$MAX_BACKGROUNDS" find -P "$user_bg" -maxdepth 1 -type f \
-        \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.gif' -o -iname '*.bmp' -o -iname '*.webp' \
-           -o -iname '*.mp4' -o -iname '*.m4v' -o -iname '*.mov' -o -iname '*.webm' -o -iname '*.mkv' -o -iname '*.avi' \) -print
-    fi
-    if [[ -d $theme_path/backgrounds ]]; then
-      capped_find "$MAX_BACKGROUNDS" find -P "$theme_path/backgrounds" -maxdepth 1 -type f \
-        \( -iname '*.jpg' -o -iname '*.jpeg' -o -iname '*.png' -o -iname '*.gif' -o -iname '*.bmp' -o -iname '*.webp' \
-           -o -iname '*.mp4' -o -iname '*.m4v' -o -iname '*.mov' -o -iname '*.webm' -o -iname '*.mkv' -o -iname '*.avi' \) -print
-    fi
-  } | sort -u | head -n "$MAX_BACKGROUNDS" | while IFS= read -r candidate; do
-    short_path "$candidate" || continue
-    path_allowed "$candidate" "$slug" || continue
-    real=$(realpath -e "$candidate") || continue
-    owned=0
-    if background_owned "$real" "$slug"; then
-      owned=1
-    fi
-    printf '%s\t%s\n' "$owned" "$real"
-  done
-}
-
-is_video() {
-  [[ ${1,,} =~ \.(mp4|m4v|mov|webm|mkv|avi)$ ]]
-}
-
-# Still frame already cached by the image picker or warm-posters.
-# Catalog does not generate frames; that work has its own time budget.
-video_poster() {
-  local image=$1
-  local cache=${XDG_CACHE_HOME:-$HOME/.cache}/omarchy/image-selector
-  local signature hash thumbnail
-  [[ -n $image && -f $image ]] || return 0
-  is_video "$image" || return 0
-  signature=$(stat -Lc '%s:%Y' "$image" 2>/dev/null) || return 0
-  hash=$(printf '%s\t%s' "$image" "$signature" | md5sum | cut -d ' ' -f 1)
-  thumbnail=$cache/$hash.jpg
-  if [[ -f $thumbnail ]]; then
-    printf '%s\n' "$thumbnail"
-  fi
-  return 0
-}
-
-lookup_thumb() {
-  local image=$1
-  local cache=${XDG_CACHE_HOME:-$HOME/.cache}/omarchy/image-selector
-  local signature hash thumbnail
-  [[ -n $image && -f $image ]] || return 0
-  if is_video "$image"; then
-    video_poster "$image"
-    return 0
-  fi
-  signature=$(stat -Lc '%s:%Y' "$image" 2>/dev/null) || return 0
-  hash=$(printf '%s\t%s' "$image" "$signature" | md5sum | cut -d ' ' -f 1)
-  thumbnail=$cache/$hash.jpg
-  if [[ -f $thumbnail ]]; then
-    printf '%s\n' "$thumbnail"
-  else
-    printf '%s\n' "$image"
-  fi
-}
-
-get_color() {
-  local file=$1
-  local key=$2
-  # Missing colors.toml is normal for Aether/git themes. Never return 1:
-  # emit_theme runs under set -e, so a failed command substitution aborts
-  # the whole catalog and the panel gets an empty theme list.
-  [[ -n $file && -f $file ]] || return 0
-  sed -nE "s/^[[:space:]]*$key[[:space:]]*=[[:space:]]*\"?([^\"[:space:]]+).*/\1/p" "$file" 2>/dev/null | head -n 1 || true
-}
-
-make_swatch() {
-  local slug=$1
-  local colors=$2
-  local dir=$HOME/.cache/omarchy/themebook/swatches
-  local out=$dir/$slug.jpg
-  local bg ac
-  mkdir -p "$dir"
-  bg=$(get_color "$colors" background)
-  ac=$(get_color "$colors" accent)
-  [[ -n $bg ]] || bg="#1a1a1a"
-  [[ -n $ac ]] || ac="#888888"
-  if [[ -f $out && ( ! -f $colors || $out -nt $colors ) ]]; then
-    printf '%s\n' "$out"
-    return
-  fi
-  if command -v magick >/dev/null 2>&1; then
-    magick -size 1536x864 "xc:$bg" -fill "$ac" -draw "rectangle 0,700 1536,864" "$out" 2>/dev/null || return 0
-    printf '%s\n' "$out"
-  fi
-  return 0
-}
-
-# Birth of the themes/ entry. Do not follow symlinks: the link's own birth
-# is when that theme was added. Package updates bump mtime on stock trees
-# and would otherwise mark every stock theme as new. Fall back to mtime
-# when the filesystem has no birth time.
-entry_added() {
-  local path=$1
-  local stamp=0
-  stamp=$(stat -c %W "$path" 2>/dev/null || printf '0')
-  if [[ ! $stamp =~ ^[0-9]+$ ]] || (( stamp == 0 )); then
-    stamp=$(stat -c %Y "$path" 2>/dev/null || printf '0')
-  fi
-  if [[ ! $stamp =~ ^[0-9]+$ ]]; then
-    stamp=0
-  fi
-  printf '%s\n' "$stamp"
-}
-
-emit_theme() {
-  local slug=$1
-  local theme_path=$2
-  local source=$3
-  # Skip this theme only. A non-zero return would kill the rest of the catalog.
-  [[ $slug =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || return 0
-  [[ $slug != *..* ]] || return 0
-  local colors_file preview app_preview_path is_current=false is_git=false
-  local added
-  added=$(entry_added "$theme_path")
-  local accent background foreground red orange yellow green cyan blue magenta mode
-  local bg_json='[]'
-
-  preview=$(find_preview "$theme_path")
-  app_preview_path=$(app_preview "$theme_path" "$slug")
-  if [[ -n $DEFAULTS_JSON ]]; then
-    local def
-    def=$(jq -r --arg s "$slug" '(.defaultWallpapers // {})[$s] // empty' <<<"$DEFAULTS_JSON" 2>/dev/null || true)
-    if [[ -n $def && $def != null ]] && short_path "$def" && [[ -f $def ]] && path_allowed "$def" "$slug"; then
-      preview=$def
-    fi
-  fi
-  local thumbnail=$preview
-  if [[ -n $preview ]]; then
-    thumbnail=$(lookup_thumb "$preview")
-  fi
-  colors_file=$theme_path/colors.toml
-  [[ -f $colors_file ]] || colors_file=""
-
-  accent=$(get_color "$colors_file" accent)
-  background=$(get_color "$colors_file" background)
-  foreground=$(get_color "$colors_file" foreground)
-  red=$(get_color "$colors_file" red)
-  orange=$(get_color "$colors_file" orange)
-  yellow=$(get_color "$colors_file" yellow)
-  green=$(get_color "$colors_file" green)
-  cyan=$(get_color "$colors_file" cyan)
-  blue=$(get_color "$colors_file" blue)
-  magenta=$(get_color "$colors_file" magenta)
-  mode=$(get_color "$colors_file" mode)
-  mode=${mode,,}
-
-  [[ $slug == "$CURRENT_THEME" ]] && is_current=true
-  [[ -d $theme_path/.git ]] && is_git=true
-
-  json_room || return 0
-  (( theme_count < MAX_THEMES )) || return 0
-  local owned_json='[]'
-  local poster_json='{}'
-  if command -v jq >/dev/null 2>&1; then
-    local bg_lines
-    bg_lines=$(list_backgrounds "$theme_path" || true)
-    bg_json=$(printf '%s\n' "$bg_lines" | jq -R -s -c --argjson max "$MAX_BACKGROUNDS" \
-      'split("\n") | map(select(length > 0)) | map(split("\t") | select(length == 2 and (.[1] | length > 0 and length <= 512)) | .[1]) | .[:$max]') || bg_json='[]'
-    owned_json=$(printf '%s\n' "$bg_lines" | jq -R -s -c --argjson max "$MAX_BACKGROUNDS" \
-      'split("\n") | map(select(startswith("1\t"))) | map(.[2:]) | map(select(length > 0 and length <= 512)) | .[:$max]') || owned_json='[]'
-    poster_json=$(printf '%s\n' "$bg_lines" | while IFS=$'\t' read -r _owned path; do
-      [[ -n $path ]] || continue
-      is_video "$path" || continue
-      poster=$(video_poster "$path")
-      [[ -n $poster ]] || continue
-      printf '%s\t%s\n' "$path" "$poster"
-    done | jq -R -s -c 'split("\n") | map(select(length > 0) | split("\t") | select(length == 2 and (.[0] | length > 0 and length <= 512) and (.[1] | length > 0 and length <= 512))) | map({key: .[0], value: .[1]}) | from_entries') || poster_json='{}'
-  fi
-
-  jq -cn \
-    --arg slug "$slug" \
-    --arg name "$(title_case "$slug")" \
-    --arg path "$theme_path" \
-    --arg source "$source" \
-    --arg preview "$preview" \
-    --arg appPreview "$app_preview_path" \
-    --arg thumbnail "$thumbnail" \
-    --arg mode "$mode" \
-    --argjson current "$is_current" \
-    --argjson git "$is_git" \
-    --argjson backgrounds "$bg_json" \
-    --argjson ownedBackgrounds "$owned_json" \
-    --argjson backgroundPosters "$poster_json" \
-    --arg currentBg "$CURRENT_BG" \
-    --arg accent "$accent" \
-    --arg background "$background" \
-    --arg foreground "$foreground" \
-    --arg red "$red" \
-    --arg orange "$orange" \
-    --arg yellow "$yellow" \
-    --arg green "$green" \
-    --arg cyan "$cyan" \
-    --arg blue "$blue" \
-    --arg magenta "$magenta" \
-    --argjson added "$added" \
-    '{
-      slug: $slug,
-      name: $name,
-      path: $path,
-      source: $source,
-      preview: $preview,
-      appPreview: $appPreview,
-      thumbnail: $thumbnail,
-      mode: $mode,
-      current: $current,
-      git: $git,
-      added: $added,
-      backgrounds: $backgrounds,
-      ownedBackgrounds: $ownedBackgrounds,
-      backgroundPosters: $backgroundPosters,
-      currentBackground: $currentBg,
-      colors: {
-        accent: $accent,
-        background: $background,
-        foreground: $foreground,
-        red: $red,
-        orange: $orange,
-        yellow: $yellow,
-        green: $green,
-        cyan: $cyan,
-        blue: $blue,
-        magenta: $magenta
-      }
-    }' >>"$tmp"
-  theme_count=$((theme_count + 1))
-}
-
-user_themes=()
-if [[ -d $USER_THEMES_PATH ]]; then
-  while IFS= read -r theme_path; do
-    user_themes+=("${theme_path##*/}")
-  done < <(capped_find "$MAX_THEMES" find -L "$USER_THEMES_PATH" -mindepth 1 -maxdepth 1 \( -type d -o -type l \) -print | sort)
-fi
-
-if [[ -d $OMARCHY_THEMES_PATH ]]; then
-  while IFS= read -r theme_path; do
-    slug=${theme_path##*/}
-    skip=false
-    for u in "${user_themes[@]}"; do
-      if [[ $u == "$slug" ]]; then
-        skip=true
-        break
-      fi
-    done
-    if [[ $skip == false ]]; then
-      emit_theme "$slug" "$theme_path" "stock"
-    fi
-  done < <(capped_find "$MAX_THEMES" find -L "$OMARCHY_THEMES_PATH" -mindepth 1 -maxdepth 1 -type d -print | sort)
-fi
-
-for slug in "${user_themes[@]}"; do
-  emit_theme "$slug" "$USER_THEMES_PATH/$slug" "user"
-done
-
-if ! json_room; then
-  printf '[]\n'
-  exit 0
-fi
-jq -s --argjson max "$MAX_THEMES" 'sort_by(.name) | .[:$max]' "$tmp" || printf '[]\n'
+if __name__ == "__main__":
+    raise SystemExit(main())
