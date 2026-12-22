@@ -1787,6 +1787,7 @@ Item {
               }
             }
           }
+          }
 
           PreviewPane { panel: root }
         }

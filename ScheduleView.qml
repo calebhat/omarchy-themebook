@@ -8,11 +8,14 @@ import qs.Commons
 import qs.Ui
 import "Model.js" as Model
 
-  ColumnLayout {
-    id: schedulePane
-    anchors.fill: parent
-    visible: root.mainView === "schedule"
-    spacing: Style.space(12)
+ColumnLayout {
+  id: schedulePane
+  required property var panel
+  readonly property var root: panel
+  readonly property var svc: panel.svc
+  anchors.fill: parent
+  visible: root.mainView === "schedule"
+  spacing: Style.space(12)
 
   RowLayout {
     Layout.fillWidth: true
