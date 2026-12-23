@@ -1,25 +1,31 @@
 #!/bin/bash
 # Override or restore Appearance > Theme in the user menu extension.
 # Omarchy 4.5 renamed Style to Appearance (id appearance.theme, alias style).
-# This file only holds overrides, so removing appearance.theme restores the carousel.
+# Only ThemeBook-owned entries are modified/removed on restore; any pre-existing
+# user appearance.theme override is backed up before replace and restored later.
 
 set -euo pipefail
 
 MENU=$HOME/.config/omarchy/extensions/omarchy-menu.jsonc
-mkdir -p "$(dirname "$MENU")"
+STATE_DIR=$HOME/.local/state/omarchy/themebook
+BACKUP=$STATE_DIR/menu-override-backup.json
+LOCK=$STATE_DIR/menu.lock
 # Fall back to Omarchy's picker if ThemeBook is disabled or gone, so a leftover
 # override cannot break Appearance > Theme / Super+Ctrl+T.
 ENTRY='  "appearance.theme": {"icon":"󰸌","label":"Theme","aliases":["theme","themes"],"action":"omarchy-shell themebook pick || omarchy-shell shell summon omarchy.image-picker '"'"'{\"source\":\"themes\"}'"'"'"}'
 
 run_menu_edit() {
   local mode=$1
-  python3 - "$MENU" "$mode" "$ENTRY" <<'PY'
-import json, os, pathlib, re, sys, tempfile
+  python3 - "$MENU" "$mode" "$ENTRY" "$BACKUP" "$LOCK" <<'PY'
+import contextlib, fcntl, json, os, pathlib, sys, tempfile
 
 path = pathlib.Path(sys.argv[1])
 mode = sys.argv[2]
 entry = sys.argv[3]
-DROP_KEYS = {"style.theme", "appearance.theme"}
+backup_path = pathlib.Path(sys.argv[4])
+lock_path = pathlib.Path(sys.argv[5])
+THEME_KEYS = {"style.theme", "appearance.theme"}
+MAX_BACKUP_BYTES = 65536
 
 
 def lex_jsonc(s: str):
@@ -66,7 +72,7 @@ def lex_jsonc(s: str):
             i += 1
             continue
         j = i
-        while j < n and s[j] not in ' \t\r\n{}[]:,"/' :
+        while j < n and s[j] not in ' \t\r\n{}[]:,"/':
             j += 1
         if j == i:
             j = i + 1
@@ -74,22 +80,26 @@ def lex_jsonc(s: str):
         i = j
 
 
-def validate_jsonc(s: str) -> None:
+def tokens_to_json(toks):
     parts = []
-    for kind, _st, _en, tok in lex_jsonc(s):
-        if kind == "comment":
+    n = len(toks)
+    for idx, t in enumerate(toks):
+        if t[0] == "," and idx + 1 < n and toks[idx + 1][0] in ("}", "]"):
             continue
-        parts.append(tok)
-    compact = " ".join(parts)
-    # Strip trailing commas before } or ] (valid in JSONC, invalid in strict JSON)
-    compact = re.sub(r",\s*([}\]])", r"\1", compact)
-    data = json.loads(compact)
+        parts.append(t[3])
+    return json.loads(" ".join(parts))
+
+
+def validate_jsonc(s: str) -> dict:
+    toks = [t for t in lex_jsonc(s) if t[0] != "comment"]
+    data = tokens_to_json(toks)
     if not isinstance(data, dict):
         raise ValueError("root must be a JSON object")
+    return data
 
 
 def find_top_level_props(s: str):
-    """Return (open_brace_pos, close_brace_pos, list of (key, start, end, comma_end))."""
+    """Return (open_brace_pos, close_brace_pos, list of property tuples)."""
     toks = [t for t in lex_jsonc(s) if t[0] != "comment"]
     if not toks or toks[0][0] != "{":
         raise ValueError("not a JSON object")
@@ -116,10 +126,10 @@ def find_top_level_props(s: str):
             key = json.loads(raw)
             prop_start = st
             i += 2  # skip key and ':'
-            # Consume value until depth returns to 1 and next is ',' or '}'
+            val_start_idx = i
             val_depth = 0
             while i < n:
-                vk, _vst, ven, _vraw = toks[i]
+                vk = toks[i][0]
                 if vk in "{[":
                     val_depth += 1
                 elif vk in "}]":
@@ -129,6 +139,9 @@ def find_top_level_props(s: str):
                 elif vk == "," and val_depth == 0:
                     break
                 i += 1
+            if i == val_start_idx:
+                raise ValueError(f"missing value for key {key!r}")
+            val_toks = toks[val_start_idx:i]
             prop_end = toks[i - 1][2]
             comma_end = prop_end
             has_comma = False
@@ -136,7 +149,7 @@ def find_top_level_props(s: str):
                 comma_end = toks[i][2]
                 has_comma = True
                 i += 1
-            props.append((key, prop_start, prop_end, comma_end, has_comma, st, en))
+            props.append((key, prop_start, prop_end, comma_end, has_comma, st, en, val_toks))
             continue
         i += 1
     if close_pos < 0:
@@ -144,7 +157,27 @@ def find_top_level_props(s: str):
     return open_pos, close_pos, props
 
 
+def is_themebook_override(val_toks) -> bool:
+    try:
+        val = tokens_to_json(val_toks)
+    except Exception:
+        return False
+    if not isinstance(val, dict):
+        return False
+    action = val.get("action")
+    if not isinstance(action, str):
+        return False
+    a = action.strip()
+    return (
+        a == "omarchy-shell themebook pick"
+        or a.startswith("omarchy-shell themebook pick || ")
+        or a == "omarchy-shell shell summon io.github.calebhat.themebook picker"
+        or a.startswith("omarchy-shell shell summon io.github.calebhat.themebook ")
+    )
+
+
 def atomic_write(target: pathlib.Path, content: str) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=target.name + ".", dir=str(target.parent))
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -160,40 +193,128 @@ def atomic_write(target: pathlib.Path, content: str) -> None:
         raise
 
 
-def strip_override(text: str) -> str:
+def validate_backup_raw(raw_entry: str) -> str:
+    doc = "{\n" + raw_entry + "\n}\n"
+    validate_jsonc(doc)
+    _, _, bprops = find_top_level_props(doc)
+    if len(bprops) != 1 or bprops[0][0] != "appearance.theme":
+        raise ValueError("backup must contain a single appearance.theme entry")
+    if is_themebook_override(bprops[0][7]):
+        raise ValueError("backup must not be a ThemeBook override")
+    return raw_entry
+
+
+def load_backup():
+    if not backup_path.exists() or backup_path.is_symlink() or not backup_path.is_file():
+        return None
+    if backup_path.stat().st_size > MAX_BACKUP_BYTES:
+        return None
+    try:
+        data = json.loads(backup_path.read_text(encoding="utf-8"))
+        if not isinstance(data, dict) or data.get("version") != 1 or data.get("key") != "appearance.theme":
+            return None
+        raw_entry = data.get("raw")
+        if not isinstance(raw_entry, str) or not raw_entry.strip():
+            return None
+        return validate_backup_raw(raw_entry)
+    except Exception:
+        return None
+
+
+def save_backup(raw_entry: str) -> None:
+    if backup_path.is_symlink():
+        raise ValueError("refusing symlink backup path")
+    validate_backup_raw(raw_entry)
+    payload = json.dumps({"version": 1, "key": "appearance.theme", "raw": raw_entry}, ensure_ascii=False) + "\n"
+    atomic_write(backup_path, payload)
+
+
+def clear_backup() -> None:
+    if backup_path.exists() and not backup_path.is_symlink():
+        try:
+            backup_path.unlink()
+        except OSError:
+            pass
+
+
+@contextlib.contextmanager
+def menu_lock():
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "a+", encoding="utf-8") as lf:
+        fcntl.flock(lf.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lf.fileno(), fcntl.LOCK_UN)
+
+
+def strip_props(text: str, replace_mode: bool):
     open_pos, close_pos, props = find_top_level_props(text)
+    existing_keys = {p[0] for p in props}
     edits = []
     kept_indices = []
-    for idx, (key, pstart, pend, cend, has_comma, kst, ken) in enumerate(props):
-        if key in DROP_KEYS:
-            # Expand to include leading spaces on the same line and trailing newline
-            ls = pstart
-            while ls > open_pos + 1 and text[ls - 1] in " \t":
-                ls -= 1
-            re_end = cend
-            while re_end < close_pos and text[re_end] in " \t":
-                re_end += 1
-            if re_end < close_pos and text[re_end] == "\n":
-                re_end += 1
-            edits.append((ls, re_end, ""))
+    tb_appearance_count = 0
+    removed_tb_style = False
+    has_foreign_appearance = False
+    saved_foreign_raw = None
+    already_exact_entry = False
+    migrated_themebook = False
+
+    for idx, (key, pstart, pend, cend, has_comma, kst, ken, val_toks) in enumerate(props):
+        if key in THEME_KEYS:
+            owned = is_themebook_override(val_toks)
+            drop = owned or (replace_mode and key == "appearance.theme")
+            if drop:
+                ls = pstart
+                while ls > open_pos + 1 and text[ls - 1] in " \t":
+                    ls -= 1
+                re_end = cend
+                while re_end < close_pos and text[re_end] in " \t":
+                    re_end += 1
+                if re_end < close_pos and text[re_end] == "\n":
+                    re_end += 1
+                edits.append((ls, re_end, ""))
+                if key == "appearance.theme":
+                    if owned:
+                        tb_appearance_count += 1
+                        if text[ls:pend] == entry:
+                            already_exact_entry = True
+                    else:
+                        has_foreign_appearance = True
+                        saved_foreign_raw = text[ls:pend]
+                elif key == "style.theme" and owned:
+                    removed_tb_style = True
+            else:
+                kept_indices.append(idx)
+                if key == "appearance.theme":
+                    has_foreign_appearance = True
         else:
             kept_indices.append(idx)
-            if key == "style.themebook":
+            if key == "style.themebook" and "appearance.themebook" not in existing_keys:
                 edits.append((kst, ken, '"appearance.themebook"'))
+                migrated_themebook = True
 
     # If the last kept property had a comma and all following properties were dropped,
     # remove that trailing comma so strict JSON parsers stay happy.
     if kept_indices:
         last_idx = kept_indices[-1]
         if last_idx < len(props) - 1:
-            _k, _ps, pend, cend, has_comma, _kst, _ken = props[last_idx]
+            _k, _ps, pend, cend, has_comma, _kst, _ken, _vt = props[last_idx]
             if has_comma:
                 edits.append((pend, cend, ""))
 
     out = text
     for st, en, rep in sorted(edits, key=lambda e: e[0], reverse=True):
         out = out[:st] + rep + out[en:]
-    return out
+    return out, {
+        "changed": bool(edits),
+        "tb_appearance_count": tb_appearance_count,
+        "removed_tb_style": removed_tb_style,
+        "has_foreign_appearance": has_foreign_appearance,
+        "saved_foreign_raw": saved_foreign_raw,
+        "already_exact_entry": already_exact_entry,
+        "migrated_themebook": migrated_themebook,
+    }
 
 
 def insert_override(text: str, entry_line: str) -> str:
@@ -202,7 +323,7 @@ def insert_override(text: str, entry_line: str) -> str:
         before = text[:close_pos].rstrip()
         return before + "\n" + entry_line + "\n" + text[close_pos:]
     last = props[-1]
-    _k, _ps, pend, cend, has_comma, _kst, _ken = last
+    _k, _ps, pend, cend, has_comma, _kst, _ken, _vt = last
     if has_comma:
         out = text[:close_pos].rstrip() + "\n" + entry_line + "\n" + text[close_pos:]
     else:
@@ -213,16 +334,48 @@ def insert_override(text: str, entry_line: str) -> str:
 if mode == "restore":
     if not path.exists():
         raise SystemExit(0)
-    raw = path.read_text(encoding="utf-8")
-    updated = strip_override(raw)
-    validate_jsonc(updated)
-    atomic_write(path, updated)
+    # Fast read-only preflight: do nothing (and create no state dir) if ThemeBook owns nothing here.
+    _, pre_info = strip_props(path.read_text(encoding="utf-8"), replace_mode=False)
+    if not pre_info["changed"]:
+        raise SystemExit(0)
+    with menu_lock():
+        if not path.exists():
+            raise SystemExit(0)
+        raw = path.read_text(encoding="utf-8")
+        stripped, info = strip_props(raw, replace_mode=False)
+        if not info["changed"]:
+            raise SystemExit(0)
+        restored_backup = False
+        updated = stripped
+        if info["tb_appearance_count"] > 0 and not info["has_foreign_appearance"]:
+            saved = load_backup()
+            if saved is not None:
+                updated = insert_override(stripped, saved)
+                restored_backup = True
+        validate_jsonc(updated)
+        atomic_write(path, updated)
+        if restored_backup:
+            clear_backup()
 elif mode == "replace":
-    raw = path.read_text(encoding="utf-8") if path.exists() else "{\n}\n"
-    stripped = strip_override(raw)
-    updated = insert_override(stripped, entry)
-    validate_jsonc(updated)
-    atomic_write(path, updated)
+    with menu_lock():
+        raw = path.read_text(encoding="utf-8") if path.exists() else "{\n}\n"
+        stripped, info = strip_props(raw, replace_mode=True)
+        if (
+            info["tb_appearance_count"] == 1
+            and info["already_exact_entry"]
+            and not info["removed_tb_style"]
+            and not info["migrated_themebook"]
+            and not info["has_foreign_appearance"]
+            and path.exists()
+        ):
+            raise SystemExit(0)
+        if info["saved_foreign_raw"] is not None:
+            save_backup(info["saved_foreign_raw"])
+        updated = insert_override(stripped, entry)
+        validate_jsonc(updated)
+        atomic_write(path, updated)
+        if info["saved_foreign_raw"] is None and info["tb_appearance_count"] == 0:
+            clear_backup()
 else:
     raise SystemExit(1)
 PY

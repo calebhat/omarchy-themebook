@@ -9,8 +9,8 @@ function defaultConfig() {
     collapsed: { recents: true, added: true },
     clock12: false,
     picker: {
-      asked: true,
-      replaceDefault: true,
+      asked: false,
+      replaceDefault: false,
       defaultFolder: "all",
       includeFavorites: true,
       includeUser: true,
@@ -717,7 +717,7 @@ function normalizePicker(raw) {
   if (!def) def = "all"
   return {
     asked: p.asked === true,
-    replaceDefault: p.replaceDefault !== false,
+    replaceDefault: p.replaceDefault === true,
     defaultFolder: def,
     includeFavorites: p.includeFavorites !== false,
     includeUser: p.includeUser !== false,

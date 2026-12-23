@@ -57,6 +57,7 @@ Item {
   property string catalogStamp: ""
   property bool pendingCatalogReload: false
   property bool panelOpen: false
+  property string pendingPickerMenuAction: ""
 
   readonly property string pluginDir: {
     var u = String(Qt.resolvedUrl("./manifest.json"))
@@ -735,15 +736,25 @@ Item {
     saveConfig(next)
   }
 
-  function syncPickerMenu() {
-    var on = !!(root.config.picker && root.config.picker.replaceDefault)
-    pickerMenuProc.command = [scriptPath("set-default-picker"), on ? "replace" : "restore"]
+  function runPickerMenu(action) {
+    if (pickerMenuProc.running) {
+      root.pendingPickerMenuAction = action
+      return
+    }
+    root.pendingPickerMenuAction = ""
+    pickerMenuProc.command = [scriptPath("set-default-picker"), action]
     pickerMenuProc.running = true
   }
 
-  // Same JSONC-aware strip + validate + atomic write as scripts/set-default-picker restore.
-  // Inline argv python so this still runs after plugin-remove deletes the checkout.
-  readonly property string restoreMenuPy: "import json,os,pathlib,re,sys,tempfile\np=pathlib.Path(sys.argv[1])\nif not p.exists(): raise SystemExit(0)\ns=p.read_text(encoding='utf-8')\ndef lex(t):\n n,i=len(t),0\n while i<n:\n  c=t[i]\n  if c in ' \\t\\r\\n': i+=1; continue\n  if c=='/' and i+1<n and t[i+1]=='/': j=t.find('\\n',i+2); e=n if j<0 else j; yield ('c',i,e,t[i:e]); i=e; continue\n  if c=='/' and i+1<n and t[i+1]=='*': j=t.find('*/',i+2); assert j>=0; yield ('c',i,j+2,t[i:j+2]); i=j+2; continue\n  if c=='\"':\n   j=i+1\n   while j<n:\n    if t[j]=='\\\\': j+=2; continue\n    if t[j]=='\"': j+=1; break\n    j+=1\n   yield ('s',i,j,t[i:j]); i=j; continue\n  if c in '{}[]:,': yield (c,i,i+1,c); i+=1; continue\n  j=i\n  while j<n and t[j] not in ' \\t\\r\\n{}[]:,\"/': j+=1\n  j=max(j,i+1); yield ('o',i,j,t[i:j]); i=j\ntoks=[x for x in lex(s) if x[0]!='c']\nif not toks or toks[0][0]!='{': raise SystemExit(0)\nop,cp,d,i,props=toks[0][1],-1,0,0,[]\nwhile i<len(toks):\n k,st,en,raw=toks[i]\n if k=='{': d+=1; i+=1; continue\n if k=='}':\n  d-=1\n  if d==0: cp=st; break\n  i+=1; continue\n if d==1 and k=='s' and i+1<len(toks) and toks[i+1][0]==':':\n  key=json.loads(raw); ps=st; i+=2; vd=0\n  while i<len(toks):\n   vk=toks[i][0]\n   if vk in '{[': vd+=1\n   elif vk in '}]':\n    if vd==0 and vk=='}': break\n    vd-=1\n   elif vk==',' and vd==0: break\n   i+=1\n  pe=toks[i-1][2]; ce=pe; hc=False\n  if i<len(toks) and toks[i][0]==',': ce=toks[i][2]; hc=True; i+=1\n  props.append((key,ps,pe,ce,hc,st,en)); continue\n i+=1\nif cp<0: raise SystemExit(0)\nedits,kept=[],[]\nfor idx,(key,ps,pe,ce,hc,kst,ken) in enumerate(props):\n if key in ('style.theme','appearance.theme'):\n  ls=ps\n  while ls>op+1 and s[ls-1] in ' \\t': ls-=1\n  re_e=ce\n  while re_e<cp and s[re_e] in ' \\t': re_e+=1\n  if re_e<cp and s[re_e]=='\\n': re_e+=1\n  edits.append((ls,re_e,''))\n else:\n  kept.append(idx)\n  if key=='style.themebook': edits.append((kst,ken,'\"appearance.themebook\"'))\nif kept and kept[-1]<len(props)-1 and props[kept[-1]][4]: edits.append((props[kept[-1]][2],props[kept[-1]][3],''))\nout=s\nfor st,en,rep in sorted(edits,key=lambda e:e[0],reverse=True): out=out[:st]+rep+out[en:]\ncmp=re.sub(r',\\s*([}\\]])',r'\\1',' '.join(x[3] for x in lex(out) if x[0]!='c'))\nassert isinstance(json.loads(cmp),dict)\nfd,tmp=tempfile.mkstemp(prefix=p.name+'.',dir=str(p.parent))\ntry:\n with os.fdopen(fd,'w',encoding='utf-8') as f: f.write(out); f.flush(); os.fsync(f.fileno())\n os.replace(tmp,p)\nexcept Exception:\n os.unlink(tmp); raise"
+  function syncPickerMenu() {
+    var on = !!(root.config.picker && root.config.picker.replaceDefault)
+    runPickerMenu(on ? "replace" : "restore")
+  }
+
+  // Same JSONC-aware ownership check + backup restore + validate + atomic write as
+  // scripts/set-default-picker restore. Inline argv python so this still runs after
+  // plugin-remove deletes the checkout.
+  readonly property string restoreMenuPy: "import fcntl,json,os,pathlib,sys,tempfile\np=pathlib.Path(sys.argv[1])\nif not p.exists(): raise SystemExit(0)\nhome=pathlib.Path(os.environ.get('HOME') or str(pathlib.Path.home()))\nsd=home/'.local'/'state'/'omarchy'/'themebook'\nbp=sd/'menu-override-backup.json'\nlp=sd/'menu.lock'\ndef lex(t):\n n,i=len(t),0\n while i<n:\n  c=t[i]\n  if c in ' \\t\\r\\n': i+=1; continue\n  if c=='/' and i+1<n and t[i+1]=='/': j=t.find('\\n',i+2); e=n if j<0 else j; yield ('c',i,e,t[i:e]); i=e; continue\n  if c=='/' and i+1<n and t[i+1]=='*': j=t.find('*/',i+2); assert j>=0; yield ('c',i,j+2,t[i:j+2]); i=j+2; continue\n  if c=='\"':\n   j=i+1\n   while j<n:\n    if t[j]=='\\\\': j+=2; continue\n    if t[j]=='\"': j+=1; break\n    j+=1\n   yield ('s',i,j,t[i:j]); i=j; continue\n  if c in '{}[]:,': yield (c,i,i+1,c); i+=1; continue\n  j=i\n  while j<n and t[j] not in ' \\t\\r\\n{}[]:,\"/': j+=1\n  j=max(j,i+1); yield ('o',i,j,t[i:j]); i=j\ndef tjson(toks):\n out=[]; n=len(toks)\n for idx,t in enumerate(toks):\n  if t[0]==',' and idx+1<n and toks[idx+1][0] in ('}',']'): continue\n  out.append(t[3])\n return json.loads(' '.join(out))\ndef props_of(t):\n toks=[x for x in lex(t) if x[0]!='c']\n if not toks or toks[0][0]!='{': return -1,-1,[]\n op,cp,d,i,props=toks[0][1],-1,0,0,[]\n while i<len(toks):\n  k,st,en,raw=toks[i]\n  if k=='{': d+=1; i+=1; continue\n  if k=='}':\n   d-=1\n   if d==0: cp=st; break\n   i+=1; continue\n  if d==1 and k=='s' and i+1<len(toks) and toks[i+1][0]==':':\n   key=json.loads(raw); ps=st; i+=2; vs=i; vd=0\n   while i<len(toks):\n    vk=toks[i][0]\n    if vk in '{[': vd+=1\n    elif vk in '}]':\n     if vd==0 and vk=='}': break\n     vd-=1\n    elif vk==',' and vd==0: break\n    i+=1\n   if i==vs: raise ValueError('v')\n   vt=toks[vs:i]; pe=toks[i-1][2]; ce=pe; hc=False\n   if i<len(toks) and toks[i][0]==',': ce=toks[i][2]; hc=True; i+=1\n   props.append((key,ps,pe,ce,hc,st,en,vt)); continue\n  i+=1\n return op,cp,props\ndef owned(vt):\n try: v=tjson(vt)\n except Exception: return False\n if not isinstance(v,dict): return False\n a=v.get('action')\n if not isinstance(a,str): return False\n a=a.strip()\n return a=='omarchy-shell themebook pick' or a.startswith('omarchy-shell themebook pick || ') or a=='omarchy-shell shell summon io.github.calebhat.themebook picker' or a.startswith('omarchy-shell shell summon io.github.calebhat.themebook ')\ndef strip_tb(t):\n op,cp,props=props_of(t)\n if cp<0: return t,False,0,False\n keys={x[0] for x in props}; edits=[]; kept=[]; tb_app=0; foreign_app=False\n for idx,(key,ps,pe,ce,hc,kst,ken,vt) in enumerate(props):\n  if key in ('style.theme','appearance.theme'):\n   if owned(vt):\n    ls=ps\n    while ls>op+1 and t[ls-1] in ' \\t': ls-=1\n    re_e=ce\n    while re_e<cp and t[re_e] in ' \\t': re_e+=1\n    if re_e<cp and t[re_e]=='\\n': re_e+=1\n    edits.append((ls,re_e,''))\n    if key=='appearance.theme': tb_app+=1\n   else:\n    kept.append(idx)\n    if key=='appearance.theme': foreign_app=True\n  else:\n   kept.append(idx)\n   if key=='style.themebook' and 'appearance.themebook' not in keys: edits.append((kst,ken,'\"appearance.themebook\"'))\n if kept and kept[-1]<len(props)-1 and props[kept[-1]][4]: edits.append((props[kept[-1]][2],props[kept[-1]][3],''))\n out=t\n for st,en,rep in sorted(edits,key=lambda e:e[0],reverse=True): out=out[:st]+rep+out[en:]\n return out,bool(edits),tb_app,foreign_app\ndef insert_entry(t,line):\n op,cp,props=props_of(t)\n if not props: return t[:cp].rstrip()+'\\n'+line+'\\n'+t[cp:]\n last=props[-1]\n if last[4]: return t[:cp].rstrip()+'\\n'+line+'\\n'+t[cp:]\n return t[:last[2]]+','+t[last[2]:cp].rstrip()+'\\n'+line+'\\n'+t[cp:]\ndef load_bp():\n if not bp.exists() or bp.is_symlink() or not bp.is_file() or bp.stat().st_size>65536: return None\n try:\n  d=json.loads(bp.read_text(encoding='utf-8'))\n  if not isinstance(d,dict) or d.get('version')!=1 or d.get('key')!='appearance.theme': return None\n  r=d.get('raw')\n  if not isinstance(r,str) or not r.strip(): return None\n  doc='{\\n'+r+'\\n}\\n'\n  assert isinstance(tjson([x for x in lex(doc) if x[0]!='c']),dict)\n  _,_,bpr=props_of(doc)\n  if len(bpr)!=1 or bpr[0][0]!='appearance.theme' or owned(bpr[0][7]): return None\n  return r\n except Exception: return None\nif not strip_tb(p.read_text(encoding='utf-8'))[1]: raise SystemExit(0)\nsd.mkdir(parents=True,exist_ok=True)\nwith open(lp,'a+',encoding='utf-8') as lf:\n fcntl.flock(lf.fileno(),fcntl.LOCK_EX)\n try:\n  if not p.exists(): raise SystemExit(0)\n  out,chg,tb_app,f_app=strip_tb(p.read_text(encoding='utf-8'))\n  if not chg: raise SystemExit(0)\n  restored=False\n  if tb_app>0 and not f_app:\n   sv=load_bp()\n   if sv is not None: out=insert_entry(out,sv); restored=True\n  assert isinstance(tjson([x for x in lex(out) if x[0]!='c']),dict)\n  fd,tmp=tempfile.mkstemp(prefix=p.name+'.',dir=str(p.parent))\n  try:\n   with os.fdopen(fd,'w',encoding='utf-8') as f: f.write(out); f.flush(); os.fsync(f.fileno())\n   os.replace(tmp,p)\n  except Exception:\n   os.unlink(tmp); raise\n  if restored and bp.exists() and not bp.is_symlink():\n   try: bp.unlink()\n   except OSError: pass\n finally:\n  fcntl.flock(lf.fileno(),fcntl.LOCK_UN)"
 
   function restorePickerMenuNow() {
     var menu = root.home + "/.config/omarchy/extensions/omarchy-menu.jsonc"
@@ -755,8 +766,7 @@ Item {
     next.picker.asked = true
     next.picker.replaceDefault = yes === true
     saveConfig(next)
-    pickerMenuProc.command = [scriptPath("set-default-picker"), yes === true ? "replace" : "restore"]
-    pickerMenuProc.running = true
+    runPickerMenu(yes === true ? "replace" : "restore")
   }
 
   function folderInPicker(id) {
@@ -1463,6 +1473,13 @@ Item {
     id: pickerMenuProc
     stdout: StdioCollector { waitForEnd: true }
     stderr: StdioCollector { waitForEnd: true }
+    onExited: {
+      if (root.pendingPickerMenuAction) {
+        var next = root.pendingPickerMenuAction
+        root.pendingPickerMenuAction = ""
+        root.runPickerMenu(next)
+      }
+    }
   }
 
   Process {

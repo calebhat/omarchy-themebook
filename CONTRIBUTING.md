@@ -23,7 +23,7 @@ Commit as `calebhat <97716470+calebhat@users.noreply.github.com>`.
 
 Marketplace: one `[Plugin]: ThemeBook` issue. Edit that issue to revalidate. Do not open a duplicate.
 
-Do not auto-insert an Appearance > ThemeBook row in `omarchy-menu.jsonc`. Theme menu may override `appearance.theme` only while that checkbox is on, and must strip that override (and a leftover `style.theme`) when the checkbox is off or the service unloads. The Apps launcher is created only when that desktop file is missing.
+Do not auto-insert an Appearance > ThemeBook row in `omarchy-menu.jsonc`. Theme menu must default off (opt-in), back up any pre-existing user `appearance.theme` entry before replacing it, and verify ownership before restoring that backup or removing ThemeBook's override (and any ThemeBook-owned legacy `style.theme`) when the checkbox is off or the service unloads. The Apps launcher is created only when that desktop file is missing.
 
 ## Palette regression check
 
