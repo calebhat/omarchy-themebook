@@ -20,11 +20,14 @@ PY
 # must both appear.
 fake=$(mktemp -d)
 trap 'rm -rf "$fake"' EXIT
-mkdir -p "$fake/home/.config/omarchy/themes/aether/backgrounds"
+mkdir -p "$fake/home/.config/omarchy/themes/aether/backgrounds/loops"
+mkdir -p "$fake/home/.config/omarchy/themes/aether/backgrounds/intros"
 mkdir -p "$fake/home/.config/omarchy/themes/bad theme/backgrounds"
-mkdir -p "$fake/home/.local/state/omarchy/current"
-mkdir -p "$fake/omarchy/themes/catppuccin/backgrounds"
+mkdir -p "$fake/home/.local/state/omarchy/current/theme/backgrounds/loops"
+mkdir -p "$fake/omarchy/themes/catppuccin/backgrounds/loops"
 write_png "$fake/home/.config/omarchy/themes/aether/backgrounds/wall.png"
+printf 'not a video\n' >"$fake/home/.config/omarchy/themes/aether/backgrounds/loops/wall.mp4"
+printf 'not a video\n' >"$fake/home/.config/omarchy/themes/aether/backgrounds/intros/wall.mp4"
 printf 'not a video\n' >"$fake/home/.config/omarchy/themes/aether/backgrounds/clip.mp4"
 write_png "$fake/home/.config/omarchy/themes/bad theme/backgrounds/wall.png"
 mkdir -p "$fake/home/.config/omarchy/themes/ancient-portal/backgrounds"
@@ -32,14 +35,19 @@ write_png "$fake/home/.config/omarchy/themes/ancient-portal/backgrounds/0-deep-f
 write_png "$fake/home/.config/omarchy/themes/ancient-portal/backgrounds/ancient-portal.png"
 write_png "$fake/omarchy/themes/catppuccin/preview.png"
 write_png "$fake/omarchy/themes/catppuccin/backgrounds/1.jpg"
+printf 'not a video\n' >"$fake/omarchy/themes/catppuccin/backgrounds/loops/1.mp4"
+write_png "$fake/home/.local/state/omarchy/current/theme/backgrounds/1.jpg"
+printf 'not a video\n' >"$fake/home/.local/state/omarchy/current/theme/backgrounds/loops/1.mp4"
+ln -s "$fake/home/.local/state/omarchy/current/theme/backgrounds/1.jpg" "$fake/home/.local/state/omarchy/current/background"
 printf 'accent = "#aabbcc"\nbackground = "#111111"\nforeground = "#eeeeee"\nmode = "dark"\n' \
   >"$fake/omarchy/themes/catppuccin/colors.toml"
 printf 'catppuccin\n' >"$fake/home/.local/state/omarchy/current/theme.name"
 
 isolated=$(HOME="$fake/home" OMARCHY_PATH="$fake/omarchy" THEMEBOOK_CATALOG_WRAPPED=1 "$root/scripts/catalog")
 echo "$isolated" | jq -e 'type == "array" and length == 3' >/dev/null
-echo "$isolated" | jq -e 'any(.[]; .slug == "aether" and .source == "user" and (.backgrounds | length) > 0 and any(.backgrounds[]; endswith("clip.mp4")) and (.backgroundPosters | type == "object"))' >/dev/null
-echo "$isolated" | jq -e 'any(.[]; .slug == "catppuccin" and .source == "stock" and .preview != "" and (.appPreview | endswith("preview.png")))' >/dev/null
+echo "$isolated" | jq -e 'any(.[]; .slug == "aether" and .source == "user" and (.backgrounds | length) > 0 and any(.backgrounds[]; endswith("clip.mp4")) and (.backgroundPosters | type == "object") and (.backgroundLoops | to_entries | any((.key | endswith("wall.png")) and (.value | endswith("loops/wall.mp4")))) and (.backgroundIntros | to_entries | any((.key | endswith("wall.png")) and (.value | endswith("intros/wall.mp4")))))' >/dev/null
+# Staged currentBackground maps back to catppuccin/backgrounds/1.jpg and keeps its loop.
+echo "$isolated" | jq -e 'any(.[]; .slug == "catppuccin" and .source == "stock" and .preview != "" and (.appPreview | endswith("preview.png")) and (.currentBackground | endswith("/omarchy/themes/catppuccin/backgrounds/1.jpg")) and (.backgroundLoops | length == 1))' >/dev/null
 echo "$isolated" | jq -e 'any(.[]; .slug == "ancient-portal" and .appPreview == "")' >/dev/null
 echo "$isolated" | jq -e 'any(.[]; .slug == "ancient-portal" and (.preview | endswith("ancient-portal.png")))' >/dev/null
 echo "$isolated" | jq -e 'all(.[]; .slug != "bad theme")' >/dev/null
@@ -60,6 +68,6 @@ stamp4=$(HOME="$fake/home" OMARCHY_PATH="$fake/omarchy" THEMEBOOK_CATALOG_WRAPPE
 
 out=$("$root/scripts/catalog")
 echo "$out" | jq -e 'type == "array" and length > 0' >/dev/null
-echo "$out" | jq -e 'all(.[]; has("slug") and has("name") and has("source") and has("colors") and (.added | type == "number") and .added > 0 and (.ownedBackgrounds | type == "array") and (.appPreview | type == "string") and (.backgroundPosters | type == "object"))' >/dev/null
+echo "$out" | jq -e 'all(.[]; has("slug") and has("name") and has("source") and has("colors") and (.added | type == "number") and .added > 0 and (.ownedBackgrounds | type == "array") and (.appPreview | type == "string") and (.backgroundPosters | type == "object") and (.backgroundLoops | type == "object") and (.backgroundIntros | type == "object"))' >/dev/null
 echo "$out" | jq -e 'any(.[]; .current == true)' >/dev/null
 echo "catalog ok ($("$root/scripts/catalog" | jq 'length') themes, isolated $(echo "$isolated" | jq 'length'))"

@@ -101,4 +101,43 @@ if "$bg" copy '../x' "$stock" mine >"$fake/bad.json" 2>/dev/null; then
 fi
 jq -e '.error == "invalid-slug"' >/dev/null <"$fake/bad.json"
 
+# Companion loops and intros follow copy, move, and delete; staged active background cannot be deleted.
+mkdir -p "$HOME/.config/omarchy/themes/mine/backgrounds/loops"
+mkdir -p "$HOME/.config/omarchy/themes/mine/backgrounds/intros"
+printf 'anim\n' >"$HOME/.config/omarchy/themes/mine/backgrounds/anim.jpg"
+printf 'loop\n' >"$HOME/.config/omarchy/themes/mine/backgrounds/loops/anim.mp4"
+printf 'intro\n' >"$HOME/.config/omarchy/themes/mine/backgrounds/intros/anim.mp4"
+anim=$HOME/.config/omarchy/themes/mine/backgrounds/anim.jpg
+
+out=$("$bg" copy mine "$anim" other)
+echo "$out" | jq -e '.ok == true and (.path | endswith("/other/backgrounds/anim.jpg"))' >/dev/null
+[[ -f $HOME/.config/omarchy/themes/other/backgrounds/loops/anim.mp4 ]]
+[[ -f $HOME/.config/omarchy/themes/other/backgrounds/intros/anim.mp4 ]]
+[[ -f $HOME/.config/omarchy/themes/mine/backgrounds/loops/anim.mp4 ]]
+
+# Staged current background guard blocks deletion of matching theme background.
+mkdir -p "$HOME/.local/state/omarchy/current/theme/backgrounds"
+printf 'staged\n' >"$HOME/.local/state/omarchy/current/theme/backgrounds/anim.jpg"
+printf 'mine\n' >"$HOME/.local/state/omarchy/current/theme.name"
+ln -nsf "$HOME/.local/state/omarchy/current/theme/backgrounds/anim.jpg" "$HOME/.local/state/omarchy/current/background"
+if "$bg" delete mine "$anim" >"$fake/staged-del.json" 2>/dev/null; then
+  echo "deleted staged current wallpaper" >&2
+  exit 1
+fi
+jq -e '.error == "current"' >/dev/null <"$fake/staged-del.json"
+[[ -f $anim && -f $HOME/.config/omarchy/themes/mine/backgrounds/loops/anim.mp4 ]]
+
+# Switch active theme away so move and delete proceed and clean up companions.
+printf 'other\n' >"$HOME/.local/state/omarchy/current/theme.name"
+out=$("$bg" move mine "$anim" other)
+echo "$out" | jq -e '.ok == true and (.path | endswith("/other/backgrounds/anim-2.jpg"))' >/dev/null
+[[ ! -e $anim && ! -e $HOME/.config/omarchy/themes/mine/backgrounds/loops/anim.mp4 && ! -e $HOME/.config/omarchy/themes/mine/backgrounds/intros/anim.mp4 ]]
+[[ -f $HOME/.config/omarchy/themes/other/backgrounds/loops/anim-2.mp4 ]]
+[[ -f $HOME/.config/omarchy/themes/other/backgrounds/intros/anim-2.mp4 ]]
+
+out=$("$bg" delete other "$HOME/.config/omarchy/themes/other/backgrounds/anim-2.jpg")
+echo "$out" | jq -e '.ok == true' >/dev/null
+[[ ! -e $HOME/.config/omarchy/themes/other/backgrounds/loops/anim-2.mp4 ]]
+[[ ! -e $HOME/.config/omarchy/themes/other/backgrounds/intros/anim-2.mp4 ]]
+
 echo "background ok"

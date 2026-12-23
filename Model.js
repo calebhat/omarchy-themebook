@@ -150,6 +150,29 @@ function isLivePath(path) {
   return /\.(mp4|m4v|mov|webm|mkv|avi)$/i.test(String(path || ""))
 }
 
+function isAnimatedImagePath(path) {
+  return /\.gif$/i.test(String(path || ""))
+}
+
+function liveVideoPath(theme, path) {
+  if (!path) return ""
+  var p = String(path)
+  if (isLivePath(p)) return p
+  if (theme && theme.backgroundLoops && theme.backgroundLoops[p]) return theme.backgroundLoops[p]
+  return ""
+}
+
+function introVideoPath(theme, path) {
+  if (!path) return ""
+  var p = String(path)
+  if (theme && theme.backgroundIntros && theme.backgroundIntros[p]) return theme.backgroundIntros[p]
+  return ""
+}
+
+function isAnimatedBackground(theme, path) {
+  return !!liveVideoPath(theme, path) || isAnimatedImagePath(path)
+}
+
 function maxCatalogChars() { return MAX_CATALOG_CHARS }
 function maxConfigChars() { return MAX_CONFIG_CHARS }
 function maxThemes() { return MAX_THEMES }
@@ -204,6 +227,38 @@ function boundCatalog(themes) {
       }
     }
     t.backgroundPosters = posters
+    var loops = {}
+    var rawLoops = src.backgroundLoops
+    if (rawLoops && typeof rawLoops === "object" && !Array.isArray(rawLoops)) {
+      var loopKeys = Object.keys(rawLoops)
+      for (var lp = 0; lp < loopKeys.length; lp++) {
+        var bgPath = capPath(loopKeys[lp])
+        var loopPath = capPath(rawLoops[loopKeys[lp]])
+        if (!bgPath || !loopPath || !isLivePath(loopPath)) continue
+        var bgListed = (t.current && bgPath === t.currentBackground) || bgPath === t.preview
+        if (!bgListed) {
+          for (var lq = 0; lq < bgs.length; lq++) if (bgs[lq] === bgPath) bgListed = true
+        }
+        if (bgListed) loops[bgPath] = loopPath
+      }
+    }
+    t.backgroundLoops = loops
+    var intros = {}
+    var rawIntros = src.backgroundIntros
+    if (rawIntros && typeof rawIntros === "object" && !Array.isArray(rawIntros)) {
+      var introKeys = Object.keys(rawIntros)
+      for (var ip = 0; ip < introKeys.length; ip++) {
+        var introBg = capPath(introKeys[ip])
+        var introPath = capPath(rawIntros[introKeys[ip]])
+        if (!introBg || !introPath || !isLivePath(introPath)) continue
+        var introListed = (t.current && introBg === t.currentBackground) || introBg === t.preview
+        if (!introListed) {
+          for (var iq = 0; iq < bgs.length; iq++) if (bgs[iq] === introBg) introListed = true
+        }
+        if (introListed) intros[introBg] = introPath
+      }
+    }
+    t.backgroundIntros = intros
     t.added = addedStamp(src)
     out.push(t)
   }

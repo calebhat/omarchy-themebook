@@ -3,7 +3,7 @@ const fs = require("fs")
 const path = require("path")
 const src = fs.readFileSync(path.join(__dirname, "..", "Model.js"), "utf8")
   .replace(/^\.pragma library\s*/, "")
-eval(src + "\nmodule.exports = { defaultConfig, normalizeConfig, flatten, destinationRows, clockPeriod, bumpHHMM, pruneConfig, dropThemeFromConfig, canDeleteFromOs, canRenameTheme, slugifyThemeName, themeTitle, backgroundOwned, mapRewrittenPath, rewriteConfigPaths, renameSlugInConfig, dropBackgroundPath, parseToolResult, toolErrorText, parseGitUpdateLine, gitUpdateSummary, hasGitThemes, toggleInList, moveInList, isValidSlug, isReservedSection, currentPeriod, sanitizeFolderName, isCollapsed, activeRule, themeSlugForBackground, moveFolderIds, parseTimeInput, formatTimeDisplay, formatHourMinute, hourIsPm, applyMeridiem, parseClockTime, pickerSections, fuzzyMatch, minutesOf, moveIdBefore, wallpaperCyclePaths, nextWallpaper, cycleFolderChoices, isReorderableSection, themeWallpaperPaths, cycleIntervalMs, cycleSlugs, syncThemeCycleState, activeWallpaperSpec, isScheduleActive, clearSchedule, scheduleActiveLabel, defaultWallpaper, applyDefaultPreviews, boundCatalog, foldersForSlug, addSlugToFolder, dropSlugFromFolder, replaceFolderThemes, setThemeFolders, colorKeys, normalizeHex, colorFor, paletteLines, paletteText, formatAddedAgo, isLivePath, scheduleFolderChoices, scheduleTargetRows, folderHoldSlug, activeFolderCycle, stampFolderCycle, syncScheduleFolders }")
+eval(src + "\nmodule.exports = { defaultConfig, normalizeConfig, flatten, destinationRows, clockPeriod, bumpHHMM, pruneConfig, dropThemeFromConfig, canDeleteFromOs, canRenameTheme, slugifyThemeName, themeTitle, backgroundOwned, mapRewrittenPath, rewriteConfigPaths, renameSlugInConfig, dropBackgroundPath, parseToolResult, toolErrorText, parseGitUpdateLine, gitUpdateSummary, hasGitThemes, toggleInList, moveInList, isValidSlug, isReservedSection, currentPeriod, sanitizeFolderName, isCollapsed, activeRule, themeSlugForBackground, moveFolderIds, parseTimeInput, formatTimeDisplay, formatHourMinute, hourIsPm, applyMeridiem, parseClockTime, pickerSections, fuzzyMatch, minutesOf, moveIdBefore, wallpaperCyclePaths, nextWallpaper, cycleFolderChoices, isReorderableSection, themeWallpaperPaths, cycleIntervalMs, cycleSlugs, syncThemeCycleState, activeWallpaperSpec, isScheduleActive, clearSchedule, scheduleActiveLabel, defaultWallpaper, applyDefaultPreviews, boundCatalog, foldersForSlug, addSlugToFolder, dropSlugFromFolder, replaceFolderThemes, setThemeFolders, colorKeys, normalizeHex, colorFor, paletteLines, paletteText, formatAddedAgo, isLivePath, isAnimatedImagePath, liveVideoPath, introVideoPath, isAnimatedBackground, scheduleFolderChoices, scheduleTargetRows, folderHoldSlug, activeFolderCycle, stampFolderCycle, syncScheduleFolders }")
 
 const m = module.exports
 const cfg = m.normalizeConfig({
@@ -199,19 +199,52 @@ if (!targetSearch.some(function(row) { return row.kind === "theme" && row.slug =
 if (targetSearch.some(function(row) { return row.slug === "rose" || row.slug === "hidden-one" })) throw new Error("search kept other themes")
 if (!m.isLivePath("/themes/sakura/clip.mp4")) throw new Error("mp4 is live")
 if (m.isLivePath("/themes/sakura/still.jpg")) throw new Error("jpg is live")
+if (!m.isAnimatedImagePath("/themes/sakura/loop.gif")) throw new Error("gif is animated image")
+if (m.isAnimatedImagePath("/themes/sakura/still.jpg")) throw new Error("jpg is not animated image")
 const posted = m.boundCatalog([{
   slug: "nord",
   name: "Nord",
-  backgrounds: ["/themes/nord/clip.mp4", "/themes/nord/still.jpg"],
+  current: true,
+  currentBackground: "/state/current/backgrounds/still.jpg",
+  backgrounds: ["/themes/nord/clip.mp4", "/themes/nord/still.jpg", "/themes/nord/anim.gif"],
   backgroundPosters: {
     "/themes/nord/clip.mp4": "/cache/clip.jpg",
     "../clip.mp4": "/cache/bad.jpg",
     "/themes/nord/still.jpg": "/cache/still.jpg"
+  },
+  backgroundLoops: {
+    "/themes/nord/still.jpg": "/themes/nord/loops/still.mp4",
+    "/state/current/backgrounds/still.jpg": "/state/current/backgrounds/loops/still.mp4",
+    "../bad.jpg": "/themes/nord/loops/bad.mp4",
+    "/themes/nord/still.jpg.other": "/themes/nord/loops/other.mp4",
+    "/themes/nord/anim.gif": "/themes/nord/loops/not-video.png"
+  },
+  backgroundIntros: {
+    "/themes/nord/still.jpg": "/themes/nord/intros/still.mp4",
+    "../bad.jpg": "/themes/nord/intros/bad.mp4",
+    "/themes/nord/anim.gif": "/themes/nord/intros/not-video.jpg"
   }
 }])
 if (posted[0].backgroundPosters["/themes/nord/clip.mp4"] !== "/cache/clip.jpg") throw new Error("keep live poster")
 if (posted[0].backgroundPosters["../clip.mp4"] || posted[0].backgroundPosters["/themes/nord/still.jpg"])
   throw new Error("drop bad posters")
+if (posted[0].backgroundLoops["/themes/nord/still.jpg"] !== "/themes/nord/loops/still.mp4") throw new Error("keep paired loop")
+if (posted[0].backgroundLoops["/state/current/backgrounds/still.jpg"] !== "/state/current/backgrounds/loops/still.mp4")
+  throw new Error("keep current background loop")
+if (posted[0].backgroundLoops["../bad.jpg"] || posted[0].backgroundLoops["/themes/nord/still.jpg.other"] || posted[0].backgroundLoops["/themes/nord/anim.gif"])
+  throw new Error("drop bad loops")
+if (posted[0].backgroundIntros["/themes/nord/still.jpg"] !== "/themes/nord/intros/still.mp4") throw new Error("keep paired intro")
+if (posted[0].backgroundIntros["../bad.jpg"] || posted[0].backgroundIntros["/themes/nord/anim.gif"])
+  throw new Error("drop bad intros")
+if (m.liveVideoPath(posted[0], "/themes/nord/clip.mp4") !== "/themes/nord/clip.mp4") throw new Error("direct video path")
+if (m.liveVideoPath(posted[0], "/themes/nord/still.jpg") !== "/themes/nord/loops/still.mp4") throw new Error("paired loop video path")
+if (m.introVideoPath(posted[0], "/themes/nord/still.jpg") !== "/themes/nord/intros/still.mp4") throw new Error("paired intro video path")
+if (m.introVideoPath(posted[0], "/themes/nord/clip.mp4") !== "") throw new Error("no intro for clip")
+if (m.liveVideoPath(posted[0], "/themes/nord/anim.gif") !== "") throw new Error("gif has no video path")
+if (!m.isAnimatedBackground(posted[0], "/themes/nord/clip.mp4")) throw new Error("video is animated")
+if (!m.isAnimatedBackground(posted[0], "/themes/nord/still.jpg")) throw new Error("paired loop is animated")
+if (!m.isAnimatedBackground(posted[0], "/themes/nord/anim.gif")) throw new Error("gif is animated")
+if (m.isAnimatedBackground(posted[0], "/themes/nord/plain.jpg")) throw new Error("plain jpg is not animated")
 if (stoppedWp.recents.join() !== "nord") throw new Error("clear keeps recents")
 const stoppedSun = m.clearSchedule({ schedule: { mode: "sun", sun: { enabled: true, day: "nord" } } })
 if (stoppedSun.schedule.mode !== "off" || stoppedSun.schedule.sun.enabled) throw new Error("clear sun")

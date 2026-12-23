@@ -62,6 +62,9 @@ Item {
   property var stickyHeaderRow: null
   property string copyNotice: ""
   property string hoverColorKey: ""
+  property bool previewUserPaused: false
+  property bool previewUserForcePlay: false
+  property bool previewPlayingIntro: false
 
   readonly property var svc: service
   readonly property alias strings: i18nStrings
@@ -217,6 +220,46 @@ Item {
     if (!root.selected || !path) return
     root.previewSlug = root.selected.slug
     root.previewWallpaper = path
+    root.previewUserPaused = false
+    root.previewUserForcePlay = false
+    root.previewPlayingIntro = false
+  }
+
+  function stepBackground(delta) {
+    var strip = root.backgroundStrip()
+    if (!strip.length) return
+    var cur = root.previewPath()
+    var idx = -1
+    for (var i = 0; i < strip.length; i++) {
+      if (strip[i] === cur) { idx = i; break }
+    }
+    var next = idx < 0
+      ? (delta > 0 ? 0 : strip.length - 1)
+      : (idx + delta + strip.length) % strip.length
+    root.setPreviewWallpaper(strip[next])
+  }
+
+  function toggleStarActiveBackground() {
+    var bg = root.activeBackground()
+    if (!bg || !svc || !root.selected) return
+    svc.setDefaultWallpaper(root.selected.slug, bg)
+  }
+
+  function togglePreviewPlayback() {
+    if (root.previewPlayingIntro) {
+      root.previewPlayingIntro = false
+      return
+    }
+    if (Style.duration(1) === 0) {
+      root.previewUserForcePlay = !root.previewUserForcePlay
+    } else {
+      root.previewUserPaused = !root.previewUserPaused
+    }
+  }
+
+  function togglePreviewIntro() {
+    if (!root.introVideoPath(root.previewPath())) return
+    root.previewPlayingIntro = !root.previewPlayingIntro
   }
 
   function activeBackground() {
@@ -272,6 +315,9 @@ Item {
 
   onSelectedSlugChanged: {
     if (root.previewSlug !== root.selectedSlug) root.previewWallpaper = ""
+    root.previewUserPaused = false
+    root.previewUserForcePlay = false
+    root.previewPlayingIntro = false
     root.copyNotice = ""
     root.hoverColorKey = ""
   }
@@ -281,7 +327,7 @@ Item {
     if (root.addFolderId.length || root.assignSlug.length) return
     if (svc && svc.pendingManualSlug) return
     if (selected && svc) {
-      if (root.previewWallpaper && root.previewSlug === selected.slug)
+      if (root.previewWallpaper && root.previewSlug === selected.slug && !root.stripIsAppPreview(root.previewWallpaper))
         svc.pendingBg = root.previewWallpaper
       svc.requestManualApply(selected.slug)
     }
@@ -587,14 +633,27 @@ Item {
     return Model.pickerSections(root.config, root.themes)
   }
 
+  function liveVideoPath(path) {
+    return Model.liveVideoPath(root.selected, path)
+  }
+
+  function introVideoPath(path) {
+    return Model.introVideoPath(root.selected, path)
+  }
+
+  function isAnimatedImage(path) {
+    return Model.isAnimatedImagePath(path)
+  }
+
   function isLiveBackground(path) {
-    return Model.isLivePath(path)
+    return Model.isAnimatedBackground(root.selected, path)
   }
 
   function livePoster(path) {
     var t = root.selected
-    if (!t || !path || !t.backgroundPosters) return ""
-    return t.backgroundPosters[path] || ""
+    if (!t || !path) return ""
+    if (Model.isLivePath(path)) return (t.backgroundPosters && t.backgroundPosters[path]) || ""
+    return path
   }
 
   function scheduleTargetText(theme, folderId) {
@@ -975,6 +1034,25 @@ Item {
         else if (shift && event.key === Qt.Key_Right) {
           if (svc) svc.moveFolder(root.selectedSection(), 1)
           event.accepted = true
+        }
+        else if (event.key === Qt.Key_BracketLeft || (!shift && event.key === Qt.Key_Left)) {
+          root.stepBackground(-1)
+          event.accepted = true
+        }
+        else if (event.key === Qt.Key_BracketRight || (!shift && event.key === Qt.Key_Right)) {
+          root.stepBackground(1)
+          event.accepted = true
+        }
+        else if (event.key === Qt.Key_S) {
+          root.toggleStarActiveBackground()
+          event.accepted = true
+        }
+        else if (event.key === Qt.Key_Space) {
+          var p = root.previewPath()
+          if (root.isLiveBackground(p) || root.introVideoPath(p)) {
+            root.togglePreviewPlayback()
+            event.accepted = true
+          }
         }
         else if (event.key === Qt.Key_Down || event.key === Qt.Key_J) { root.selectOffset(1); event.accepted = true }
         else if (event.key === Qt.Key_Up || event.key === Qt.Key_K) { root.selectOffset(-1); event.accepted = true }

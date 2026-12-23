@@ -27,34 +27,59 @@ Rectangle {
     spacing: Style.space(8)
 
     Rectangle {
+      id: heroBox
       Layout.fillWidth: true
       Layout.fillHeight: true
       Layout.minimumHeight: Style.space(220)
       radius: Style.cornerRadius
       clip: true
       color: Util.alpha(root.fg, 0.06)
+
+      readonly property string currentPreview: root.previewPath()
+      readonly property string currentLoopVideo: root.liveVideoPath(currentPreview)
+      readonly property string currentIntroVideo: root.introVideoPath(currentPreview)
+      readonly property bool playingIntro: root.previewPlayingIntro && currentIntroVideo.length > 0
+      readonly property string currentVideo: playingIntro ? currentIntroVideo : currentLoopVideo
+      readonly property bool currentIsVideo: currentVideo.length > 0
+      readonly property bool currentIsGif: !currentIsVideo && root.isAnimatedImage(currentPreview)
+      readonly property bool previewActive: root.opened && root.mainView === "browse"
+      readonly property bool reducedMotion: Style.duration(1) === 0
+      readonly property bool wantsPlay: playingIntro || (reducedMotion ? root.previewUserForcePlay : !root.previewUserPaused)
+      readonly property bool canPlayLoop: currentLoopVideo.length > 0 || root.isAnimatedImage(currentPreview)
+      readonly property bool hasIntro: currentIntroVideo.length > 0
+
+      onCurrentPreviewChanged: Qt.callLater(bgStrip.revealPreview)
+
       Image {
         id: hero
         anchors.fill: parent
-        visible: !root.isLiveBackground(root.previewPath())
-        source: {
-          var path = root.previewPath()
-          if (!path || root.isLiveBackground(path)) return ""
-          return Util.fileUrl(path)
-        }
+        visible: !heroBox.currentIsVideo && !heroBox.currentIsGif
+        source: (!heroBox.currentPreview || heroBox.currentIsVideo || heroBox.currentIsGif)
+          ? ""
+          : Util.fileUrl(heroBox.currentPreview)
         fillMode: Image.PreserveAspectFit
         asynchronous: true
         cache: true
         sourceSize.width: 1920
         sourceSize.height: 1080
       }
+      AnimatedImage {
+        id: heroGif
+        anchors.fill: parent
+        visible: heroBox.currentIsGif
+        source: heroBox.currentIsGif ? Util.fileUrl(heroBox.currentPreview) : ""
+        playing: heroBox.currentIsGif && heroBox.previewActive && heroBox.wantsPlay
+        fillMode: Image.PreserveAspectFit
+        asynchronous: true
+        cache: false
+      }
       Image {
         id: heroPoster
         anchors.fill: parent
-        visible: root.isLiveBackground(root.previewPath())
+        visible: heroBox.currentIsVideo
         source: {
-          var livePath = root.previewPath()
-          var poster = root.livePoster(livePath)
+          if (!heroBox.currentIsVideo) return ""
+          var poster = root.livePoster(heroBox.currentPreview)
           return poster ? Util.fileUrl(poster) : ""
         }
         fillMode: Image.PreserveAspectFit
@@ -66,22 +91,103 @@ Rectangle {
       Loader {
         id: liveLoader
         anchors.fill: parent
-        active: root.isLiveBackground(root.previewPath())
+        active: heroBox.previewActive && heroBox.currentIsVideo && (!heroBox.reducedMotion || heroBox.wantsPlay)
         source: "LivePreview.qml"
       }
       Binding {
         target: liveLoader.item
         property: "fileUrl"
         when: liveLoader.status === Loader.Ready && liveLoader.item
-        value: root.isLiveBackground(root.previewPath()) ? Util.fileUrl(root.previewPath()) : ""
+        value: heroBox.currentIsVideo ? Util.fileUrl(heroBox.currentVideo) : ""
+      }
+      Binding {
+        target: liveLoader.item
+        property: "playing"
+        when: liveLoader.status === Loader.Ready && liveLoader.item
+        value: heroBox.previewActive && heroBox.wantsPlay
+      }
+      Binding {
+        target: liveLoader.item
+        property: "looping"
+        when: liveLoader.status === Loader.Ready && liveLoader.item
+        value: !heroBox.playingIntro
+      }
+      Connections {
+        target: liveLoader.item
+        function onFinished() {
+          root.previewPlayingIntro = false
+        }
+      }
+      MouseArea {
+        anchors.fill: parent
+        enabled: heroBox.canPlayLoop || heroBox.playingIntro
+        cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
+        onClicked: root.togglePreviewPlayback()
+      }
+      Row {
+        z: 3
+        visible: heroBox.canPlayLoop || heroBox.hasIntro
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.margins: Style.space(8)
+        spacing: Style.space(6)
+        Rectangle {
+          visible: heroBox.canPlayLoop || heroBox.playingIntro
+          height: Style.space(24)
+          width: playBtnLab.implicitWidth + Style.space(14)
+          radius: Style.cornerRadius
+          color: Util.alpha(root.bg, 0.76)
+          border.width: 1
+          border.color: Util.alpha(root.fg, 0.18)
+          Text {
+            id: playBtnLab
+            textFormat: Text.PlainText
+            anchors.centerIn: parent
+            text: heroBox.wantsPlay ? "Pause" : "Play"
+            color: root.fg
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+          }
+          MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.togglePreviewPlayback()
+          }
+        }
+        Rectangle {
+          visible: heroBox.hasIntro
+          height: Style.space(24)
+          width: introBtnLab.implicitWidth + Style.space(14)
+          radius: Style.cornerRadius
+          color: heroBox.playingIntro ? Util.alpha(root.accent, 0.78) : Util.alpha(root.bg, 0.76)
+          border.width: 1
+          border.color: heroBox.playingIntro ? root.accent : Util.alpha(root.fg, 0.18)
+          Text {
+            id: introBtnLab
+            textFormat: Text.PlainText
+            anchors.centerIn: parent
+            text: heroBox.playingIntro ? "Stop intro" : "Play intro"
+            color: root.fg
+            font.family: root.fontFamily
+            font.pixelSize: Style.font.caption
+          }
+          MouseArea {
+            anchors.fill: parent
+            cursorShape: Qt.PointingHandCursor
+            onClicked: root.togglePreviewIntro()
+          }
+        }
       }
       Text {
         textFormat: Text.PlainText
         visible: {
           if (!root.selected) return true
-          var path = root.previewPath()
-          if (!path) return true
-          if (root.isLiveBackground(path)) return liveLoader.status === Loader.Error && heroPoster.status === Image.Error
+          if (!heroBox.currentPreview) return true
+          if (heroBox.currentIsVideo) {
+            var videoFailed = liveLoader.status === Loader.Error || !!(liveLoader.item && liveLoader.item.failed)
+            return videoFailed && heroPoster.status === Image.Error
+          }
+          if (heroBox.currentIsGif) return heroGif.status === AnimatedImage.Error
           return hero.status === Image.Error
         }
         anchors.centerIn: parent
@@ -197,6 +303,7 @@ Rectangle {
     }
 
     ListView {
+      id: bgStrip
       Layout.fillWidth: true
       Layout.preferredHeight: 96
       orientation: ListView.Horizontal
@@ -204,6 +311,16 @@ Rectangle {
       spacing: Style.space(6)
       visible: root.backgroundStrip().length > 0
       model: root.backgroundStrip()
+      function revealPreview() {
+        var cur = root.previewPath()
+        var list = model || []
+        for (var i = 0; i < list.length; i++) {
+          if (list[i] === cur) {
+            positionViewAtIndex(i, ListView.Contain)
+            return
+          }
+        }
+      }
       delegate: Rectangle {
         required property var modelData
         readonly property bool isAppPreview: root.stripIsAppPreview(modelData)
@@ -219,7 +336,7 @@ Rectangle {
         Image {
           anchors.fill: parent
           source: {
-            if (root.isLiveBackground(modelData)) {
+            if (Model.isLivePath(modelData)) {
               var poster = root.livePoster(modelData)
               return poster ? Util.fileUrl(poster) : ""
             }

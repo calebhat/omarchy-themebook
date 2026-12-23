@@ -18,7 +18,8 @@ MAX_JSON_BYTES = 1048576
 MAX_CONFIG_BYTES = 262144
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp"}
-VIDEO_EXTS = {".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi"}
+VIDEO_EXTS_ORDER = (".mp4", ".m4v", ".mov", ".webm", ".mkv", ".avi")
+VIDEO_EXTS = set(VIDEO_EXTS_ORDER)
 MEDIA_EXTS = IMAGE_EXTS | VIDEO_EXTS
 PREVIEW_NAMES = (
     "preview.png",
@@ -176,6 +177,18 @@ def compute_stamp(user_themes: str, stock_themes: str, extra_bgs: str) -> str:
                 bg = os.path.join(p, "backgrounds")
                 if os.path.isdir(bg):
                     entries.append(bg)
+                    for sub in ("loops", "intros"):
+                        sub_dir = os.path.join(bg, sub)
+                        if os.path.isdir(sub_dir):
+                            entries.append(sub_dir)
+            else:
+                for sub in ("loops", "intros"):
+                    sub_dir = os.path.join(p, sub)
+                    if os.path.isdir(sub_dir):
+                        entries.append(sub_dir)
+                    bg_sub = os.path.join(p, "backgrounds", sub)
+                    if os.path.isdir(bg_sub):
+                        entries.append(bg_sub)
 
     add_dir(user_themes, True)
     add_dir(stock_themes, False)
@@ -267,6 +280,41 @@ def lookup_thumb(image: str, cache_dir: str, video_only: bool = False) -> str:
     if os.path.isfile(thumb):
         return thumb
     return "" if (vid or video_only) else image
+
+
+def resolve_companion(image_path: str, subdir: str) -> str:
+    """Find a matching companion video in <dir>/<subdir>/<stem>.<video_ext> for a still image."""
+    if not image_path or not is_image(image_path):
+        return ""
+    parent = os.path.dirname(image_path)
+    sub_dir = os.path.join(parent, subdir)
+    if not os.path.isdir(sub_dir) or os.path.islink(sub_dir):
+        return ""
+    stem = os.path.splitext(os.path.basename(image_path))[0]
+    if not stem:
+        return ""
+    sub_real = realpath_existing(sub_dir)
+    if not sub_real:
+        return ""
+    for ext in VIDEO_EXTS_ORDER:
+        cand = os.path.join(sub_dir, stem + ext)
+        try:
+            if not os.path.isfile(cand) or os.path.islink(cand):
+                continue
+        except OSError:
+            continue
+        real = realpath_existing(cand)
+        if real and real.startswith(sub_real + "/") and short_path(real):
+            return real
+    return ""
+
+
+def resolve_loop(image_path: str) -> str:
+    return resolve_companion(image_path, "loops")
+
+
+def resolve_intro(image_path: str) -> str:
+    return resolve_companion(image_path, "intros")
 
 
 def scan_regular_files(directory: str, exts: set[str]) -> list[str]:
@@ -432,6 +480,8 @@ def main() -> int:
         backgrounds: list[str] = []
         owned_backgrounds: list[str] = []
         background_posters: dict[str, str] = {}
+        background_loops: dict[str, str] = {}
+        background_intros: dict[str, str] = {}
         for cand in combined:
             if not short_path(cand):
                 continue
@@ -445,6 +495,37 @@ def main() -> int:
                 poster = lookup_thumb(real, thumb_cache, video_only=True)
                 if poster and short_path(poster):
                     background_posters[real] = poster
+            elif is_image(real):
+                loop = resolve_loop(real)
+                if loop:
+                    loop_ok = path_allowed(loop, slug, user_theme_real, stock_theme_real, extra_prefix)
+                    if loop_ok and short_path(loop_ok):
+                        background_loops[real] = loop_ok
+                intro = resolve_intro(real)
+                if intro:
+                    intro_ok = path_allowed(intro, slug, user_theme_real, stock_theme_real, extra_prefix)
+                    if intro_ok and short_path(intro_ok):
+                        background_intros[real] = intro_ok
+
+        # Map staged currentBackground (~/.local/state/omarchy/current/theme/backgrounds/<file>)
+        # back to the matching theme background path so strip selection, actions, and loops align.
+        resolved_current_bg = current_bg
+        if slug == current_theme and current_bg:
+            if current_bg not in backgrounds:
+                cur_base = os.path.basename(current_bg)
+                for bg_item in backgrounds:
+                    if os.path.basename(bg_item) == cur_base:
+                        resolved_current_bg = bg_item
+                        break
+            if is_image(resolved_current_bg):
+                if resolved_current_bg not in background_loops:
+                    cur_loop = resolve_loop(resolved_current_bg)
+                    if cur_loop and short_path(cur_loop):
+                        background_loops[resolved_current_bg] = cur_loop
+                if resolved_current_bg not in background_intros:
+                    cur_intro = resolve_intro(resolved_current_bg)
+                    if cur_intro and short_path(cur_intro):
+                        background_intros[resolved_current_bg] = cur_intro
 
         return {
             "slug": slug,
@@ -461,7 +542,9 @@ def main() -> int:
             "backgrounds": backgrounds[:MAX_BACKGROUNDS],
             "ownedBackgrounds": owned_backgrounds[:MAX_BACKGROUNDS],
             "backgroundPosters": background_posters,
-            "currentBackground": current_bg,
+            "backgroundLoops": background_loops,
+            "backgroundIntros": background_intros,
+            "currentBackground": resolved_current_bg,
             "colors": {
                 "accent": colors["accent"],
                 "background": colors["background"],

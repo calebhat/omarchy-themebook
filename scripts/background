@@ -10,7 +10,10 @@ user_root=$HOME/.config/omarchy/themes
 extra_root=$HOME/.config/omarchy/backgrounds
 stock_root=${OMARCHY_PATH:-/usr/share/omarchy}/themes
 bg_link=$HOME/.local/state/omarchy/current/background
+theme_name_file=$HOME/.local/state/omarchy/current/theme.name
+staged_bg_dir=$HOME/.local/state/omarchy/current/theme/backgrounds
 max_bytes=268435456
+video_exts=(mp4 m4v mov webm mkv avi)
 
 emit() {
   local ok=$1 err=$2 path=${3-}
@@ -74,6 +77,83 @@ source_file() {
 
 current_bg() {
   readlink -f "$bg_link" 2>/dev/null || true
+}
+
+current_theme_slug() {
+  tr -d '\n' <"$theme_name_file" 2>/dev/null || true
+}
+
+is_current_bg() {
+  local slug=$1 real=$2 cur staged_real
+  cur=$(current_bg)
+  [[ -n $cur ]] || return 1
+  if [[ $real == "$cur" ]]; then
+    return 0
+  fi
+  staged_real=$(realpath -e "$staged_bg_dir" 2>/dev/null || true)
+  if [[ -n $staged_real && $cur == "$staged_real/"* && $(current_theme_slug) == "$slug" ]]; then
+    [[ ${real##*/} == "${cur##*/}" ]] && return 0
+  fi
+  return 1
+}
+
+is_still_image() {
+  [[ ${1,,} =~ \.(jpg|jpeg|png|gif|bmp|webp)$ ]]
+}
+
+find_companion() {
+  local file=$1 sub=$2 dir base stem sub_dir sub_real ext cand real
+  is_still_image "$file" || return 1
+  dir=${file%/*}
+  base=${file##*/}
+  stem=${base%.*}
+  sub_dir=$dir/$sub
+  [[ -d $sub_dir && ! -L $sub_dir ]] || return 1
+  sub_real=$(realpath -e "$sub_dir" 2>/dev/null) || return 1
+  for ext in "${video_exts[@]}"; do
+    cand=$sub_dir/$stem.$ext
+    if [[ -f $cand && ! -L $cand ]]; then
+      real=$(realpath -e "$cand" 2>/dev/null || true)
+      if [[ -n $real && $real == "$sub_real/"* ]]; then
+        printf '%s\n' "$real"
+        return 0
+      fi
+    fi
+  done
+  return 1
+}
+
+copy_companions() {
+  local src=$1 dst=$2 dst_dir dst_base dst_stem sub comp ext target_sub sub_real
+  is_still_image "$src" || return 0
+  dst_dir=${dst%/*}
+  dst_base=${dst##*/}
+  dst_stem=${dst_base%.*}
+  for sub in loops intros; do
+    comp=$(find_companion "$src" "$sub" || true)
+    [[ -n $comp ]] || continue
+    ext=${comp##*.}
+    target_sub=$dst_dir/$sub
+    if [[ -L $target_sub ]] || { [[ -e $target_sub ]] && [[ ! -d $target_sub ]]; }; then
+      continue
+    fi
+    mkdir -p "$target_sub"
+    sub_real=$(realpath -e "$target_sub" 2>/dev/null || true)
+    [[ $sub_real == "$dst_dir/$sub" ]] || continue
+    cp -- "$comp" "$sub_real/$dst_stem.$ext" 2>/dev/null || true
+  done
+}
+
+delete_companions() {
+  local slug=$1 real=$2 sub comp
+  is_still_image "$real" || return 0
+  for sub in loops intros; do
+    comp=$(find_companion "$real" "$sub" || true)
+    [[ -n $comp ]] || continue
+    if owned_file "$comp" "$slug"; then
+      rm -f -- "$comp"
+    fi
+  done
 }
 
 clean_name() {
@@ -144,7 +224,8 @@ copy_into() {
 delete_owned() {
   local slug=$1 real=$2
   owned_file "$real" "$slug" || return 1
-  [[ $real != "$(current_bg)" ]] || return 2
+  ! is_current_bg "$slug" "$real" || return 2
+  delete_companions "$slug" "$real"
   rm -f -- "$real"
 }
 
@@ -157,7 +238,7 @@ case $cmd in
     if ! owned_file "$real" "$slug"; then
       fail not-owned
     fi
-    if [[ $real == "$(current_bg)" ]]; then
+    if is_current_bg "$slug" "$real"; then
       fail current
     fi
     delete_owned "$slug" "$real" || fail failed
@@ -177,11 +258,15 @@ case $cmd in
       fail not-owned
     fi
     copied=$(copy_into "$real" "$to") || fail dest
+    copy_companions "$real" "$copied"
     if [[ $cmd == move ]]; then
       if [[ $real == "$(current_bg)" ]]; then
         ln -nsf "$copied" "$bg_link"
       fi
-      if ! delete_owned "$from" "$real"; then
+      if is_current_bg "$from" "$real"; then
+        delete_companions "$from" "$real"
+        rm -f -- "$real"
+      elif ! delete_owned "$from" "$real"; then
         emit false failed "$copied"
         exit 1
       fi

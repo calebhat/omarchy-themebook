@@ -243,7 +243,22 @@ Item {
       if (list[i].slug !== root.currentSlug) continue
       var t = {}
       for (var k in list[i]) t[k] = list[i][k]
-      t.currentBackground = path
+      var resolved = path
+      var bgs = t.backgrounds || []
+      if (bgs.indexOf(path) < 0) {
+        var slash = String(path || "").lastIndexOf("/")
+        var base = slash >= 0 ? String(path).slice(slash + 1) : String(path || "")
+        if (base) {
+          for (var j = 0; j < bgs.length; j++) {
+            var b = String(bgs[j] || "")
+            if (b.slice(b.lastIndexOf("/") + 1) === base) {
+              resolved = b
+              break
+            }
+          }
+        }
+      }
+      t.currentBackground = resolved
       list[i] = t
       changed = true
     }
