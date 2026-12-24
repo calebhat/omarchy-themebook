@@ -1,8 +1,9 @@
 #!/bin/bash
 # Override or restore Appearance > Theme in the user menu extension.
 # Omarchy 4.5 renamed Style to Appearance (id appearance.theme, alias style).
-# Only ThemeBook-owned entries are modified/removed on restore; any pre-existing
-# user appearance.theme override is backed up before replace and restored later.
+# Only exact ThemeBook-owned entries are modified/removed on restore; any
+# pre-existing user appearance.theme override is validated for backup size and
+# backed up before replace, then restored later.
 
 set -euo pipefail
 
@@ -157,23 +158,38 @@ def find_top_level_props(s: str):
     return open_pos, close_pos, props
 
 
-def is_themebook_override(val_toks) -> bool:
+CURRENT_APPEARANCE_ENTRY = validate_jsonc("{\n" + entry + "\n}\n")["appearance.theme"]
+LEGACY_STYLE_ENTRIES = (
+    {
+        "icon": "󰸌",
+        "label": "Theme",
+        "aliases": ["theme", "themes"],
+        "action": "omarchy-shell themebook pick",
+    },
+    {
+        "icon": "󰸌",
+        "label": "Theme",
+        "aliases": ["theme", "themes"],
+        "action": 'omarchy-shell themebook pick || { theme=$(omarchy-theme-switcher); [[ -n $theme ]] && omarchy-theme-set "$theme"; }',
+    },
+    {
+        "action": "omarchy-shell shell summon io.github.calebhat.themebook picker",
+    },
+)
+
+
+def is_themebook_override(key: str, val_toks) -> bool:
     try:
         val = tokens_to_json(val_toks)
     except Exception:
         return False
     if not isinstance(val, dict):
         return False
-    action = val.get("action")
-    if not isinstance(action, str):
-        return False
-    a = action.strip()
-    return (
-        a == "omarchy-shell themebook pick"
-        or a.startswith("omarchy-shell themebook pick || ")
-        or a == "omarchy-shell shell summon io.github.calebhat.themebook picker"
-        or a.startswith("omarchy-shell shell summon io.github.calebhat.themebook ")
-    )
+    if key == "appearance.theme":
+        return val == CURRENT_APPEARANCE_ENTRY
+    if key == "style.theme":
+        return val in LEGACY_STYLE_ENTRIES
+    return False
 
 
 def atomic_write(target: pathlib.Path, content: str) -> None:
@@ -199,7 +215,7 @@ def validate_backup_raw(raw_entry: str) -> str:
     _, _, bprops = find_top_level_props(doc)
     if len(bprops) != 1 or bprops[0][0] != "appearance.theme":
         raise ValueError("backup must contain a single appearance.theme entry")
-    if is_themebook_override(bprops[0][7]):
+    if is_themebook_override("appearance.theme", bprops[0][7]):
         raise ValueError("backup must not be a ThemeBook override")
     return raw_entry
 
@@ -226,6 +242,8 @@ def save_backup(raw_entry: str) -> None:
         raise ValueError("refusing symlink backup path")
     validate_backup_raw(raw_entry)
     payload = json.dumps({"version": 1, "key": "appearance.theme", "raw": raw_entry}, ensure_ascii=False) + "\n"
+    if len(payload.encode("utf-8")) > MAX_BACKUP_BYTES:
+        raise ValueError("existing appearance.theme backup exceeds size limit")
     atomic_write(backup_path, payload)
 
 
@@ -262,7 +280,7 @@ def strip_props(text: str, replace_mode: bool):
 
     for idx, (key, pstart, pend, cend, has_comma, kst, ken, val_toks) in enumerate(props):
         if key in THEME_KEYS:
-            owned = is_themebook_override(val_toks)
+            owned = is_themebook_override(key, val_toks)
             drop = owned or (replace_mode and key == "appearance.theme")
             if drop:
                 ls = pstart
@@ -369,10 +387,10 @@ elif mode == "replace":
             and path.exists()
         ):
             raise SystemExit(0)
-        if info["saved_foreign_raw"] is not None:
-            save_backup(info["saved_foreign_raw"])
         updated = insert_override(stripped, entry)
         validate_jsonc(updated)
+        if info["saved_foreign_raw"] is not None:
+            save_backup(info["saved_foreign_raw"])
         atomic_write(path, updated)
         if info["saved_foreign_raw"] is None and info["tb_appearance_count"] == 0:
             clear_backup()

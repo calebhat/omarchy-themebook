@@ -1,6 +1,6 @@
 #!/bin/bash
-# User menu override for Appearance > Theme is added, verified for ownership,
-# backed up/restored for pre-existing user entries, and removed cleanly.
+# User menu override for Appearance > Theme is added, verified for exact ownership,
+# size-checked and backed up/restored for pre-existing user entries, and removed cleanly.
 
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -86,7 +86,62 @@ if ! grep -q '"appearance.themebook"' "$MENU"; then
   exit 1
 fi
 
-# 4. Ownership check: restore and unload MUST NOT remove or modify user-owned appearance.theme or style.theme.
+# 4. Exact ownership check: restore and unload MUST NOT remove or modify user-owned entries,
+# including customized entries that share ThemeBook's action prefix or fields.
+for case_json in \
+  '{
+  "appearance.theme": {
+    "icon": "󰸌",
+    "label": "My Custom Theme Picker",
+    "action": "my-custom-theme-picker --flag"
+  },
+  "style.theme": {
+    "label": "Legacy Custom",
+    "action": "my-legacy-theme-picker"
+  }
+}' \
+  '{
+  "appearance.theme": {
+    "icon": "󰸌",
+    "label": "Theme",
+    "aliases": ["theme", "themes"],
+    "action": "omarchy-shell themebook pick || my-custom-fallback"
+  }
+}' \
+  '{
+  "appearance.theme": {
+    "icon": "󰸌",
+    "label": "Theme",
+    "action": "omarchy-shell shell summon io.github.calebhat.themebook '\''{\"view\":\"schedule\"}'\''"
+  }
+}' \
+  '{
+  "appearance.theme": {
+    "icon": "󰸌",
+    "label": "My Customized Label",
+    "aliases": ["theme", "themes"],
+    "action": "omarchy-shell themebook pick || omarchy-shell shell summon omarchy.image-picker '\''{\"source\":\"themes\"}'\''"
+  }
+}'
+do
+  printf '%s\n' "$case_json" >"$MENU"
+  before_user=$(cat "$MENU")
+  "$root/scripts/set-default-picker" restore
+  if [[ $(cat "$MENU") != "$before_user" ]]; then
+    echo "restore modified customized non-owned entry" >&2
+    cat "$MENU" >&2
+    exit 1
+  fi
+  run_unload_restore
+  if [[ $(cat "$MENU") != "$before_user" ]]; then
+    echo "unload restoreMenuPy modified customized non-owned entry" >&2
+    cat "$MENU" >&2
+    exit 1
+  fi
+done
+
+# 5. Backup & restore: enabling ThemeBook saves user's appearance.theme (leaving user's style.theme alone),
+# repeated replace preserves backup, and restore/unload restores exact user entry and deletes backup.
 cat >"$MENU" <<'JSONC'
 {
   "appearance.theme": {
@@ -100,22 +155,6 @@ cat >"$MENU" <<'JSONC'
   }
 }
 JSONC
-before_user=$(cat "$MENU")
-"$root/scripts/set-default-picker" restore
-if [[ $(cat "$MENU") != "$before_user" ]]; then
-  echo "restore modified user-owned theme entries" >&2
-  cat "$MENU" >&2
-  exit 1
-fi
-run_unload_restore
-if [[ $(cat "$MENU") != "$before_user" ]]; then
-  echo "unload restoreMenuPy modified user-owned theme entries" >&2
-  cat "$MENU" >&2
-  exit 1
-fi
-
-# 5. Backup & restore: enabling ThemeBook saves user's appearance.theme (leaving user's style.theme alone),
-# repeated replace preserves backup, and restore/unload restores exact user entry and deletes backup.
 "$root/scripts/set-default-picker" replace
 if ! grep -q 'omarchy-shell themebook pick' "$MENU"; then
   echo "replace did not install ThemeBook override over user entry" >&2
@@ -171,8 +210,31 @@ if [[ -e $BACKUP ]]; then
   exit 1
 fi
 
-# 6. If user manually replaces ThemeBook's entry with another custom action,
+# 6. Oversized pre-existing user appearance.theme (> 64 KiB backup payload) MUST be refused
+# before modifying omarchy-menu.jsonc or writing an un-restorable backup.
+python3 - "$MENU" <<'PY'
+import json, pathlib, sys
+big = "x" * 70000
+doc = '{\n  "appearance.theme": ' + json.dumps({"label": "Huge", "action": "my-picker", "note": big}) + '\n}\n'
+pathlib.Path(sys.argv[1]).write_text(doc, encoding="utf-8")
+PY
+before_big=$(sha256sum "$MENU")
+if "$root/scripts/set-default-picker" replace 2>/dev/null; then
+  echo "replace unexpectedly succeeded on oversized appearance.theme entry" >&2
+  exit 1
+fi
+if [[ $(sha256sum "$MENU") != "$before_big" ]]; then
+  echo "replace modified omarchy-menu.jsonc despite oversized backup failure" >&2
+  exit 1
+fi
+if [[ -e $BACKUP ]]; then
+  echo "replace wrote an oversized backup file" >&2
+  exit 1
+fi
+
+# 7. If user manually replaces ThemeBook's entry with another custom action,
 # restore and unload MUST leave the new custom action intact.
+printf '%s\n' '{"other.item": {"action": "true"}}' >"$MENU"
 "$root/scripts/set-default-picker" replace
 cat >"$MENU" <<'JSONC'
 {
@@ -194,7 +256,7 @@ if [[ $(cat "$MENU") != "$after_manual" ]]; then
 fi
 rm -f "$BACKUP"
 
-# 7. Null appearance.theme (user hid the menu item) is preserved across replace/restore.
+# 8. Null appearance.theme (user hid the menu item) is preserved across replace/restore.
 cat >"$MENU" <<'JSONC'
 {
   "appearance.theme": null
@@ -214,7 +276,7 @@ if ! grep -q '"appearance.theme": null' "$MENU"; then
   exit 1
 fi
 
-# 8. Regression: braces (and comma-brace) inside multiline strings and comments must not corrupt
+# 9. Regression: braces (and comma-brace) inside multiline strings and comments must not corrupt
 # neighboring entries in either scripts/set-default-picker or Service.restoreMenuPy.
 cat >"$MENU" <<'JSONC'
 {
@@ -222,7 +284,10 @@ cat >"$MENU" <<'JSONC'
   "before.item": {"label": "Before {keep,}", "action": "echo } still here"},
   /* Block comment with } and { braces */
   "appearance.theme": {
-    "label": "Theme } with brace",
+    "icon": "󰸌",
+    // Inline comment with } brace
+    "label": "Theme",
+    "aliases": ["theme", "themes"],
     "action": "omarchy-shell themebook pick || omarchy-shell shell summon omarchy.image-picker '{\"source\":\"themes\"}'"
   },
   "after.item": {"label": "After {keep}", "action": "true"}
@@ -231,7 +296,7 @@ JSONC
 
 "$root/scripts/set-default-picker" restore
 if grep -q '"appearance.theme"' "$MENU"; then
-  echo "jsonc restore left ThemeBook appearance.theme" >&2
+  echo "jsonc restore left exact ThemeBook appearance.theme" >&2
   cat "$MENU" >&2
   exit 1
 fi
@@ -241,13 +306,15 @@ if ! grep -q '"before.item"' "$MENU" || ! grep -q '"after.item"' "$MENU"; then
   exit 1
 fi
 
-# Same regression check through Service.restoreMenuPy (ThemeBook-owned multiline entry).
+# Same regression check through Service.restoreMenuPy (exact ThemeBook-owned multiline entry).
 cat >"$MENU" <<'JSONC'
 {
   // Comment with { brace
   "before.item": {"label": "Before } keep, }"},
   "appearance.theme": {
-    "label": "Theme } brace",
+    "icon": "󰸌",
+    "label": "Theme",
+    "aliases": ["theme", "themes"],
     "action": "omarchy-shell themebook pick || omarchy-shell shell summon omarchy.image-picker '{\"source\":\"themes\"}'"
   },
   /* Comment with { brace */
@@ -256,7 +323,7 @@ cat >"$MENU" <<'JSONC'
 JSONC
 run_unload_restore
 if grep -q '"appearance.theme"' "$MENU"; then
-  echo "restoreMenuPy left ThemeBook appearance.theme on multiline brace entry" >&2
+  echo "restoreMenuPy left exact ThemeBook appearance.theme on multiline brace entry" >&2
   cat "$MENU" >&2
   exit 1
 fi
